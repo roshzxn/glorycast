@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <linearGradient id="tileBg" x1="20" y1="16" x2="236" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#131c33" />
+      <stop offset="50%" stop-color="#080c17" />
+      <stop offset="100%" stop-color="#020409" />
+    </linearGradient>
+    <linearGradient id="tileBorder" x1="24" y1="14" x2="232" y2="242" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.52" />
+      <stop offset="50%" stop-color="#334155" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#fbbf24" stop-opacity="0.4" />
+    </linearGradient>
+    <radialGradient id="sanctuaryGlow" cx="50%" cy="42%" r="46%">
+      <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.42" />
+      <stop offset="48%" stop-color="#6366f1" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#020409" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="goldHalo" cx="50%" cy="40%" r="30%">
+      <stop offset="0%" stop-color="#fde68a" stop-opacity="0.42" />
+      <stop offset="55%" stop-color="#f59e0b" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="beamCone" x1="128" y1="96" x2="128" y2="178" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.28" />
+      <stop offset="65%" stop-color="#38bdf8" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#3b82f6" stop-opacity="0.02" />
+    </linearGradient>
+    <linearGradient id="crossGrad" x1="128" y1="68" x2="128" y2="154" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fef3c7" />
+      <stop offset="38%" stop-color="#fbbf24" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </linearGradient>
+    <linearGradient id="bookLeft" x1="56" y1="142" x2="125" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#cbd5e1" />
+    </linearGradient>
+    <linearGradient id="bookRight" x1="200" y1="142" x2="131" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e2e8f0" />
+      <stop offset="100%" stop-color="#94a3b8" />
+    </linearGradient>
+    <linearGradient id="arcInner" x1="78" y1="62" x2="178" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="50%" stop-color="#60a5fa" />
+      <stop offset="100%" stop-color="#818cf8" />
+    </linearGradient>
+    <linearGradient id="arcOuter" x1="60" y1="44" x2="196" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.65" />
+      <stop offset="50%" stop-color="#60a5fa" stop-opacity="0.8" />
+      <stop offset="100%" stop-color="#818cf8" stop-opacity="0.65" />
+    </linearGradient>
+  </defs>
+
+  <!-- App Tile Base -->
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#tileBg)" />
+  <rect x="13.5" y="13.5" width="229" height="229" rx="52.5" stroke="url(#tileBorder)" stroke-width="3" />
+
+  <!-- Ambient Studio & Sanctuary Glow -->
+  <circle cx="128" cy="112" r="96" fill="url(#sanctuaryGlow)" />
+  <circle cx="128" cy="98" r="68" fill="url(#goldHalo)" />
+
+  <!-- Soft Projection Radiance Behind Cross -->
+  <path d="M128 84 L186 164 L70 164 Z" fill="url(#beamCone)" />
+
+  <!-- Broadcast / Cast Wave Arcs -->
+  <path
+    d="M84 68 C97 56, 112 50, 128 50 C144 50, 159 56, 172 68"
+    stroke="url(#arcInner)"
+    stroke-width="7.5"
+    stroke-linecap="round"
+    stroke-opacity="0.92"
+  />
+  <path
+    d="M65 50 C83 33, 105 26, 128 26 C151 26, 173 33, 191 50"
+    stroke="url(#arcOuter)"
+    stroke-width="6.5"
+    stroke-linecap="round"
+    stroke-opacity="0.62"
+  />
+
+  <!-- Luminous Sanctuary Cross -->
+  <rect x="120.5" y="68" width="15" height="82" rx="7.5" fill="url(#crossGrad)" />
+  <rect x="93" y="90.5" width="70" height="14.5" rx="7.25" fill="url(#crossGrad)" />
+  <circle cx="128" cy="97.75" r="4.5" fill="#fffbeb" fill-opacity="0.95" />
+
+  <!-- Open Scripture / Presentation Pages -->
+  <path
+    d="M55 147 C55 141, 60 137, 66 138 C87 141, 108 148, 124 162 L124 198 C106 187, 85 182, 63 181 C58 181, 55 177, 55 172 Z"
+    fill="url(#bookLeft)"
+  />
+  <path
+    d="M201 147 C201 141, 196 137, 190 138 C169 141, 148 148, 132 162 L132 198 C150 187, 171 182, 193 181 C198 181, 201 177, 201 172 Z"
+    fill="url(#bookRight)"
+  />
+
+  <!-- Crisp Spine Cradle Accent -->
+  <path
+    d="M51 188 C79 189, 105 195, 128 207 C151 195, 177 189, 205 188"
+    stroke="#38bdf8"
+    stroke-width="5.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    stroke-opacity="0.92"
+  />
+</svg>
