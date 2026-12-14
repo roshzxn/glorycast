@@ -1,0 +1,229 @@
+mod native_window;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::mpsc;
+
+use anyhow::Result;
+use native_window::NativeWindowHost;
+use tracing_subscriber::EnvFilter;
+use vv_core::NativeWindowKind;
+use vv_db::{AppPaths, LibraryDb};
+use vv_import::import_library_folder;
+use vv_server::{AppState, build_router};
+
+fn find_web_dist() -> PathBuf {
+    let mut candidates = vec![
+        PathBuf::from("web/dist"),
+        PathBuf::from("../web/dist"),
+        PathBuf::from("../../web/dist"),
+    ];
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        candidates.push(exe_dir.join("web/dist"));
+        candidates.push(exe_dir.join("../web/dist"));
+        candidates.push(exe_dir.join("../../web/dist"));
+        candidates.push(exe_dir.join("../share/glorycast/web/dist"));
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../web/dist"));
+
+    for c in candidates {
+        if c.join("index.html").exists() {
+            return c;
+        }
+    }
+    PathBuf::from("web/dist")
+}
+
+fn find_browser() -> Option<&'static str> {
+    for bin in ["google-chrome", "brave-browser", "chromium", "chromium-browser"] {
+        if let Ok(status) = Command::new("which").arg(bin).output()
+            && status.status.success()
+        {
+            return Some(bin);
+        }
+    }
+    None
+}
+
+fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,tower_http=warn")),
+        )
+        .init();
+
+    let args: Vec<String> = std::env::args().collect();
+    let mut port_override: Option<u16> = None;
+    let mut data_root: Option<PathBuf> = None;
+    let mut import_folder: Option<PathBuf> = None;
+    let mut no_open = false;
+    let mut open_displays = false;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--port" if i + 1 < args.len() => {
+                port_override = args[i + 1].parse().ok();
+                i += 2;
+            }
+            "--data-root" if i + 1 < args.len() => {
+                data_root = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--import-folder" if i + 1 < args.len() => {
+                import_folder = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--no-open" => {
+                no_open = true;
+                i += 1;
+            }
+            "--open-displays" => {
+                open_displays = true;
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    let paths = data_root
+        .map(AppPaths::from_root)
+        .unwrap_or_else(AppPaths::system_default);
+    paths.ensure_dirs()?;
+
+    let db = LibraryDb::open(&paths.db_path)?;
+
+    if let Some(src_dir) = import_folder {
+        tracing::info!("Importing standalone library from {} ...", src_dir.display());
+        match import_library_folder(&db, &paths, &src_dir, None) {
+            Ok(rep) => tracing::info!(
+                "Imported {} Bible versions ({} verses), {} songs, {} chords, {} cross-refs, {} fonts",
+                rep.bible_versions,
+                rep.bible_verses,
+                rep.songs,
+                rep.chords,
+                rep.cross_refs,
+                rep.fonts_copied
+            ),
+            Err(e) => tracing::warn!("Folder import failed: {e}"),
+        }
+    }
+
+    let web_dist = find_web_dist();
+    let state = AppState::new(db, paths.clone(), web_dist)?;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+
+    let (port, listener) = rt.block_on(async {
+        let port = port_override.unwrap_or(state.config.read().await.remote.port);
+        state.set_bound_port(port);
+        let addr = SocketAddr::from(([0, 0, 0, 0], port));
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        Ok::<_, anyhow::Error>((port, listener))
+    })?;
+
+    let lan_ip = local_ip_address::local_ip()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|_| "127.0.0.1".to_string());
+
+    tracing::info!("GloryCast listening on http://127.0.0.1:{port}");
+    tracing::info!("  Data Directory   : {}", paths.data_dir.display());
+    tracing::info!("  Config Directory : {}", paths.config_dir.display());
+    tracing::info!("  Operator Console : http://127.0.0.1:{port}/operator");
+    tracing::info!("  Projector View   : http://127.0.0.1:{port}/projector");
+    tracing::info!("  Monitor View     : http://127.0.0.1:{port}/stageview");
+    tracing::info!("  AUX Display      : http://127.0.0.1:{port}/aux");
+    tracing::info!("  OBS Overlay      : http://{lan_ip}:{port}/obs");
+    tracing::info!("  Phone Remote     : http://{lan_ip}:{port}/remote");
+
+    let native_host = if !no_open {
+        NativeWindowHost::try_init()
+    } else {
+        None
+    };
+
+    if let Some(host) = native_host {
+        let monitors = host.monitors();
+        tracing::info!(
+            "Native GTK/WebKit2 desktop host enabled ({} display monitor(s) detected)",
+            monitors.len()
+        );
+        for m in &monitors {
+            tracing::info!(
+                "  Display [{}]: {} @ ({},{}) {}x{}",
+                m.index,
+                m.name,
+                m.x,
+                m.y,
+                m.width,
+                m.height
+            );
+        }
+
+        let initial_projector = rt.block_on(async {
+            state.set_native_ui(monitors.clone()).await;
+            if open_displays {
+                let cfg = state.config.read().await.clone();
+                let (mon, full) = AppState::resolve_window_target(
+                    NativeWindowKind::Projector,
+                    &cfg,
+                    &monitors,
+                    None,
+                    None,
+                );
+                Some((mon, full, state.window_url(NativeWindowKind::Projector)))
+            } else {
+                None
+            }
+        });
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let mut win_rx = state.subscribe_windows();
+        let router = build_router(state.clone());
+
+        rt.spawn(async move {
+            while let Ok(cmd) = win_rx.recv().await {
+                if cmd_tx.send(cmd).is_err() {
+                    break;
+                }
+            }
+        });
+        rt.spawn(async move {
+            if let Err(e) = axum::serve(listener, router).await {
+                tracing::error!("HTTP server exited: {e}");
+            }
+        });
+
+        host.run(
+            format!("http://127.0.0.1:{port}/operator"),
+            initial_projector,
+            cmd_rx,
+        );
+        return Ok(());
+    }
+
+    if !no_open
+        && let Some(browser) = find_browser()
+    {
+        let _ = Command::new(browser)
+            .arg(format!("--app=http://127.0.0.1:{port}/operator"))
+            .spawn();
+        if open_displays {
+            let _ = Command::new(browser)
+                .arg(format!("--app=http://127.0.0.1:{port}/projector"))
+                .arg("--new-window")
+                .spawn();
+        }
+    }
+
+    let router = build_router(state);
+    rt.block_on(async move { axum::serve(listener, router).await })?;
+    Ok(())
+}
