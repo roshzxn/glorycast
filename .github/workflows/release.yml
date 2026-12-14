@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.0)'
+        description: 'Release tag (e.g. v0.2.0)'
         required: true
-        default: 'v0.1.0'
+        default: 'v0.2.0'
 
 permissions:
   contents: write
@@ -130,6 +130,7 @@ jobs:
           cp -r web/dist "dist/$PKG_DIR/web/dist"
           cp -r assets "dist/$PKG_DIR/assets"
           cp README.md "dist/$PKG_DIR/README.md"
+          cp LICENSE "dist/$PKG_DIR/LICENSE"
           tar -C dist -czf "dist/$PKG_DIR.tar.gz" "$PKG_DIR"
 
       - name: Package release archive (Windows)
@@ -144,6 +145,7 @@ jobs:
           Copy-Item -Recurse "web/dist" "$pkgDir/web/dist"
           Copy-Item -Recurse "assets" "$pkgDir/assets"
           Copy-Item "README.md" "$pkgDir/README.md"
+          Copy-Item "LICENSE" "$pkgDir/LICENSE"
           Compress-Archive -Path "$pkgDir/*" -DestinationPath "dist/$pkgName.zip" -Force
 
       - name: Upload release asset
