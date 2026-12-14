@@ -246,6 +246,7 @@ export interface ObsSettings {
   scene_on_verse: string;
   scene_on_lyrics: string;
   scene_on_blank: string;
+  test_overlay?: boolean;
   style?: ObsOverlayStyle;
   custom_presets?: ObsPreset[];
 }
@@ -468,6 +469,23 @@ export interface RemoteInfo {
   port: number;
   remote_url: string;
   obs_url: string;
+  obs_local_url?: string;
   require_pin: boolean;
   qr_svg: string;
+}
+
+export interface OnlineBibleCatalogItem {
+  id: string;
+  language: string;
+  name: string;
+  url: string;
+  format: string;
+  license_note: string;
+  recommended_font: string;
+}
+
+export interface OnlineBibleCatalogResponse {
+  source: "live" | "cached" | string;
+  source_url: string;
+  items: OnlineBibleCatalogItem[];
 }

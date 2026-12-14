@@ -523,6 +523,8 @@ pub struct ObsSettings {
     pub scene_on_lyrics: String,
     pub scene_on_blank: String,
     #[serde(default)]
+    pub test_overlay: bool,
+    #[serde(default)]
     pub style: ObsOverlayStyle,
     #[serde(default)]
     pub custom_presets: Vec<ObsPreset>,
@@ -541,6 +543,7 @@ impl Default for ObsSettings {
             scene_on_verse: String::new(),
             scene_on_lyrics: String::new(),
             scene_on_blank: String::new(),
+            test_overlay: false,
             style: ObsOverlayStyle::default(),
             custom_presets: Vec::new(),
         }

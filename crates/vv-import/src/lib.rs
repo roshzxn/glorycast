@@ -1,3 +1,5 @@
+pub mod bible_catalog;
+
 use std::fs;
 use std::path::Path;
 
@@ -9,6 +11,12 @@ use vv_core::{
     strip_markup_for_search,
 };
 use vv_db::{AppPaths, LibraryDb, load_config, save_config, save_schedule, save_themes};
+
+pub use bible_catalog::{
+    OnlineBibleCatalogItem, OnlineBibleCatalogResponse, curated_fallback_catalog,
+    download_and_import_bible, fetch_verseview_bible_catalog, import_bible_bytes, import_bible_xml,
+    import_sqlite_db_verses, import_verseview_db_file, parse_verseview_catalog_js,
+};
 
 fn file_mtime_secs(p: &Path) -> u64 {
     fs::metadata(p)
@@ -280,30 +288,7 @@ fn import_folder_inner(
                 entry.left2right,
                 &entry.booknames,
             )?;
-            let src = Connection::open_with_flags(&db_file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let count = db.with_conn(|dst| {
-                let tx = dst.transaction()?;
-                tx.execute("DELETE FROM bible_verses WHERE version_id = ?1", params![vid])?;
-                let mut src_stmt =
-                    src.prepare("SELECT bookNum, chNum, verseNum, word FROM words ORDER BY wordId ASC")?;
-                let mut rows = src_stmt.query([])?;
-                let mut ins = tx.prepare(
-                    "INSERT OR REPLACE INTO bible_verses (version_id, book, chapter, verse, word)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                )?;
-                let mut n = 0usize;
-                while let Some(r) = rows.next()? {
-                    let b: i64 = r.get(0)?;
-                    let c: i64 = r.get(1)?;
-                    let v: i64 = r.get(2)?;
-                    let w: String = r.get::<_, Option<String>>(3)?.unwrap_or_default();
-                    ins.execute(params![vid, b, c, v, w])?;
-                    n += 1;
-                }
-                drop(ins);
-                tx.commit()?;
-                Ok(n)
-            })?;
+            let count = import_sqlite_db_verses(db, vid, &db_file)?;
             report.bible_versions += 1;
             report.bible_verses += count;
         }

@@ -7,8 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{Path as AxumPath, Query, State, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -25,8 +26,8 @@ use vv_core::{
 };
 use vv_db::save_schedule;
 use vv_import::{
-    export_chords_json, export_songs_xml, import_chords_json, import_library_folder,
-    import_songs_xml,
+    download_and_import_bible, export_chords_json, export_songs_xml, fetch_verseview_bible_catalog,
+    import_bible_bytes, import_chords_json, import_library_folder, import_songs_xml,
 };
 use vv_voice::list_input_devices;
 
@@ -51,6 +52,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/fonts", get(get_fonts_list))
         // Bible
         .route("/bibles", get(get_bibles))
+        .route("/bibles/catalog", get(get_bible_catalog))
+        .route("/bibles/import-url", post(post_import_bible_url))
+        .route(
+            "/bibles/import-upload",
+            post(post_import_bible_upload).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
         .route("/bibles/{id}/font", put(put_bible_font))
         .route("/bibles/{id}", delete(delete_bible))
         .route("/bible/chapter", get(get_bible_chapter))
@@ -613,6 +620,63 @@ async fn get_bibles(State(state): State<Arc<AppState>>) -> ApiResult<Json<Vec<vv
         .list_bible_versions()
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(list))
+}
+
+async fn sync_imported_bible_defaults(state: &Arc<AppState>, new_vid: i64) {
+    let versions = state.db.list_bible_versions().unwrap_or_default();
+    let mut cfg = state.config.read().await.clone();
+    let has_v1 = versions.iter().any(|v| v.id == cfg.version1_id);
+    let mut changed = false;
+    if !has_v1 || versions.len() == 1 {
+        cfg.version1_id = new_vid;
+        changed = true;
+    } else if cfg.version2_id.is_none() && cfg.version1_id != new_vid {
+        cfg.version2_id = Some(new_vid);
+        changed = true;
+    }
+    if changed {
+        let _ = state.save_and_sync_config(cfg).await;
+    }
+}
+
+async fn get_bible_catalog() -> Json<vv_import::OnlineBibleCatalogResponse> {
+    Json(fetch_verseview_bible_catalog().await)
+}
+
+#[derive(Deserialize)]
+struct ImportBibleUrlReq {
+    url: String,
+    name: Option<String>,
+}
+
+async fn post_import_bible_url(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ImportBibleUrlReq>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let (id, verses, name) = download_and_import_bible(&state.db, &body.url, body.name.as_deref())
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    sync_imported_bible_defaults(&state, id).await;
+    Ok(Json(json!({ "id": id, "verses": verses, "name": name })))
+}
+
+#[derive(Deserialize)]
+struct ImportBibleUploadQuery {
+    filename: Option<String>,
+    name: Option<String>,
+}
+
+async fn post_import_bible_upload(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ImportBibleUploadQuery>,
+    body: Bytes,
+) -> ApiResult<Json<serde_json::Value>> {
+    let fname = q.filename.as_deref().unwrap_or("bible.db");
+    let (id, verses, name) =
+        import_bible_bytes(&state.db, &body, fname, q.name.as_deref())
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    sync_imported_bible_defaults(&state, id).await;
+    Ok(Json(json!({ "id": id, "verses": verses, "name": name })))
 }
 
 #[derive(Deserialize)]
@@ -1224,6 +1288,7 @@ struct RemoteInfoResponse {
     port: u16,
     remote_url: String,
     obs_url: String,
+    obs_local_url: String,
     require_pin: bool,
     qr_svg: String,
 }
@@ -1236,6 +1301,7 @@ async fn get_remote_info(State(state): State<Arc<AppState>>) -> ApiResult<Json<R
     let port = state.bound_port.load(std::sync::atomic::Ordering::Relaxed);
     let remote_url = format!("http://{ip}:{port}/remote");
     let obs_url = format!("http://{ip}:{port}/obs");
+    let obs_local_url = format!("http://127.0.0.1:{port}/obs");
     let code = qrcode::QrCode::new(remote_url.as_bytes())
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let qr_svg = code
@@ -1249,6 +1315,7 @@ async fn get_remote_info(State(state): State<Arc<AppState>>) -> ApiResult<Json<R
         port,
         remote_url,
         obs_url,
+        obs_local_url,
         require_pin: cfg.remote.require_pin,
         qr_svg,
     }))

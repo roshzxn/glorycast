@@ -4,9 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>GloryCast</title>
+    <script>
+      if (window.location.pathname.replace(/\/+$/, "") === "/obs") {
+        document.documentElement.classList.add("obs-page");
+      }
+    </script>
     <link rel="stylesheet" href="/fonts.css" />
   </head>
-  <body class="bg-slate-950 text-slate-100 antialiased">
+  <body class="text-slate-100 antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

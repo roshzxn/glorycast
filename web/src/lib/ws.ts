@@ -14,7 +14,22 @@ export function useLiveSocket(role: string, queryExtra = "", enabled = true) {
       return;
     }
     let cancelled = false;
+    let isWsOpen = false;
     let retryTimer: number | undefined;
+    let pollTimer: number | undefined;
+
+    async function fetchStateSnapshot() {
+      try {
+        const res = await fetch("/api/state", { cache: "no-store" });
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (!cancelled && data?.snapshot) {
+          setSnapshot(data.snapshot as LiveSnapshot);
+        }
+      } catch {
+        // Ignore transient offline bootstrap fetch failures
+      }
+    }
 
     function connect() {
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -30,12 +45,14 @@ export function useLiveSocket(role: string, queryExtra = "", enabled = true) {
 
       ws.onopen = () => {
         if (!cancelled) {
+          isWsOpen = true;
           setConnected(true);
           setErrorMsg(null);
         }
       };
       ws.onclose = (ev) => {
         if (!cancelled) {
+          isWsOpen = false;
           setConnected(false);
           if (ev.code === 1008) {
             setErrorMsg("Unauthorized remote session");
@@ -46,6 +63,7 @@ export function useLiveSocket(role: string, queryExtra = "", enabled = true) {
       };
       ws.onerror = () => {
         if (!cancelled) {
+          isWsOpen = false;
           setConnected(false);
         }
       };
@@ -66,10 +84,18 @@ export function useLiveSocket(role: string, queryExtra = "", enabled = true) {
       };
     }
 
+    void fetchStateSnapshot();
     connect();
+    pollTimer = window.setInterval(() => {
+      if (!cancelled && !isWsOpen) {
+        void fetchStateSnapshot();
+      }
+    }, 2000);
+
     return () => {
       cancelled = true;
       if (retryTimer) window.clearTimeout(retryTimer);
+      if (pollTimer) window.clearInterval(pollTimer);
       wsRef.current?.close();
     };
   }, [role, queryExtra, enabled]);

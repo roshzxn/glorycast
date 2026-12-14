@@ -53,6 +53,7 @@ export interface ObsStudioModalProps {
   presentation: PresentationState | null;
   fonts?: string[];
   obsUrl?: string;
+  lanObsUrl?: string;
   sampleSong?: {
     title: string;
     primary: string;
@@ -72,6 +73,7 @@ export function ObsStudioModal({
   presentation,
   fonts = DEFAULT_FONTS,
   obsUrl = "/obs",
+  lanObsUrl,
   sampleSong = null,
   onSaveObs,
   onOpenObsWindow,
@@ -482,10 +484,10 @@ export function ObsStudioModal({
                   </div>
                 </div>
 
-                {/* OBS URL + Quick Copy / Open + Save Custom Preset */}
+                {/* OBS URL + Quick Copy / Open + Test Signal + Save Custom Preset */}
                 <div className="gc-elevated p-2 d-flex flex-column gap-2">
                   <div className="input-group input-group-sm">
-                    <span className="input-group-text">Scene URL</span>
+                    <span className="input-group-text">Same-PC URL</span>
                     <input
                       id="obs-studio-url"
                       aria-label="OBS Scene Browser Source URL"
@@ -501,11 +503,25 @@ export function ObsStudioModal({
                       className="btn btn-secondary"
                       onClick={() => {
                         navigator.clipboard?.writeText(obsUrl);
-                        setStatusMsg(`Copied base URL: ${obsUrl}`);
+                        setStatusMsg(`Copied local OBS URL: ${obsUrl}`);
                       }}
                     >
                       Copy /obs
                     </button>
+                    {lanObsUrl && lanObsUrl !== obsUrl && (
+                      <button
+                        id="obs-copy-lan-url-btn"
+                        type="button"
+                        aria-label="Copy LAN OBS URL"
+                        className="btn btn-outline-secondary"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(lanObsUrl);
+                          setStatusMsg(`Copied LAN URL (2nd PC): ${lanObsUrl}`);
+                        }}
+                      >
+                        Copy LAN
+                      </button>
+                    )}
                     <button
                       id="obs-copy-scene-url-btn"
                       type="button"
@@ -517,6 +533,29 @@ export function ObsStudioModal({
                       }}
                     >
                       Copy Scene
+                    </button>
+                    <button
+                      id="obs-test-signal-btn"
+                      type="button"
+                      aria-label="Toggle Test Overlay in OBS"
+                      className={`btn ${draft.test_overlay ? "btn-warning" : "btn-outline-info"}`}
+                      onClick={() => {
+                        const nextVal = !draft.test_overlay;
+                        patchDraft({ test_overlay: nextVal });
+                        void onSaveObs({
+                          ...draft,
+                          style,
+                          custom_presets: draft.custom_presets ?? [],
+                          test_overlay: nextVal,
+                        });
+                        setStatusMsg(
+                          nextVal
+                            ? "Test lower-third is now broadcasting on /obs (1920x1080)."
+                            : "OBS test signal turned off."
+                        );
+                      }}
+                    >
+                      {draft.test_overlay ? "Stop Test" : "Test on OBS"}
                     </button>
                     <button
                       id="obs-open-live-btn"

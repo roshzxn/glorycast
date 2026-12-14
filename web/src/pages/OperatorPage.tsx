@@ -190,6 +190,8 @@ export function OperatorPage() {
   const [showRemoteModal, setShowRemoteModal] = useState(false);
   const [showBibleSelect, setShowBibleSelect] = useState(false);
   const [showBibleManage, setShowBibleManage] = useState(false);
+  const [bibleManageTab, setBibleManageTab] = useState<"installed" | "download">("installed");
+  const [installingStarterBible, setInstallingStarterBible] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [relatedModal, setRelatedModal] = useState<{
     open: boolean;
@@ -221,6 +223,26 @@ export function OperatorPage() {
       await saveConfig(nextCfg);
     } catch {
       notify("Could not save theme preference");
+    }
+  }
+
+  async function quickInstallStarterBible() {
+    setInstallingStarterBible(true);
+    try {
+      const res = await apiJson<{ id: number; verses: number; name: string }>(
+        "/api/bibles/import-url",
+        "POST",
+        {
+          url: "https://raw.githubusercontent.com/sajeevavahini/bibles/main/King%20James%20Version%20(1769).xml",
+          name: "King James Version (KJV)",
+        }
+      );
+      await refreshBootstrap();
+      notify(`Installed "${res.name}" (${res.verses.toLocaleString()} verses)`);
+    } catch (e) {
+      notify(`Bible install failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setInstallingStarterBible(false);
     }
   }
 
@@ -327,8 +349,15 @@ export function OperatorPage() {
     };
   }, [sendCommand]);
 
+  const biblesKey = bibles.map((b) => b.id).join(",");
+
   useEffect(() => {
     if (!config) return;
+    if (bibles.length === 0) {
+      setChapterPrimary([]);
+      setChapterSecondary([]);
+      return;
+    }
     apiGet<{ primary: BibleVerseRow[]; secondary: BibleVerseRow[] }>(
       `/api/bible/chapter?book=${selBook}&chapter=${selChapter}`
     )
@@ -337,7 +366,7 @@ export function OperatorPage() {
         setChapterSecondary(res.secondary || []);
       })
       .catch(() => {});
-  }, [selBook, selChapter, config?.version1_id, config?.version2_id]);
+  }, [selBook, selChapter, config?.version1_id, config?.version2_id, biblesKey]);
 
   useEffect(() => {
     apiGet<string[]>(`/api/songs/tags?cat=${encodeURIComponent(songCat)}`)
@@ -911,6 +940,7 @@ export function OperatorPage() {
                       className="dropdown-item"
                       onClick={() => {
                         setOpenMenu(null);
+                        setBibleManageTab("installed");
                         setShowBibleManage(true);
                       }}
                     >
@@ -1666,7 +1696,57 @@ export function OperatorPage() {
 
             <div className="gc-tab-pane flex-grow-1 overflow-auto p-3">
               {/* 1. VERSES TAB (VersesTab.html) */}
-              {rightTab === "verses" && (
+              {rightTab === "verses" && bibles.length === 0 && (
+                <div
+                  id="gc-empty-bible-onboarding"
+                  className="card border-secondary-subtle my-2 mx-auto"
+                  style={{ maxWidth: "680px" }}
+                >
+                  <div className="card-body p-4">
+                    <div className="d-flex align-items-center gap-2 mb-2">
+                      <i className="bi-book-half fs-4 text-primary" />
+                      <h5 className="card-title mb-0">
+                        Welcome to GloryCast &mdash; Install Your First Bible
+                      </h5>
+                    </div>
+                    <p className="card-text small text-body-secondary mb-3">
+                      Your local library has no Bible translations installed yet. Install an open
+                      Public Domain Bible in one click, browse 35+ translations extracted live
+                      from <code>verseview.com/bible-database</code>, or import a local{" "}
+                      <code>.db</code> / <code>.zip</code> / <code>.xml</code> file.
+                    </p>
+                    <div className="d-flex flex-wrap gap-2">
+                      <button
+                        id="gc-quick-install-kjv"
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={installingStarterBible}
+                        onClick={quickInstallStarterBible}
+                      >
+                        <i className="bi-cloud-download me-1" />
+                        {installingStarterBible
+                          ? "Installing KJV Bible..."
+                          : "Install Free KJV Bible (1-Click)"}
+                      </button>
+                      <button
+                        id="gc-browse-bible-catalog"
+                        type="button"
+                        className="btn btn-outline-primary btn-sm"
+                        disabled={installingStarterBible}
+                        onClick={() => {
+                          setBibleManageTab("download");
+                          setShowBibleManage(true);
+                        }}
+                      >
+                        <i className="bi-globe2 me-1" />
+                        Browse 35+ Bibles (VerseVIEW Catalog)
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {rightTab === "verses" && bibles.length > 0 && (
                 <div className="verses-tab-pane">
                   <table className="table align-middle">
                     <thead className="sticky-top gc-table-head">
@@ -2993,27 +3073,65 @@ export function OperatorPage() {
                           </div>
 
                           {remoteInfo && (
-                            <div className="input-group input-group-sm mb-3">
-                              <span className="input-group-text">OBS URL</span>
-                              <input
-                                id="op-obs-url"
-                                aria-label="OBS Overlay URL"
-                                className="form-control"
-                                value={remoteInfo.obs_url}
-                                readOnly
-                              />
-                              <button
-                                id="op-obs-copy-url"
-                                aria-label="Copy OBS Overlay URL"
-                                className="btn btn-secondary"
-                                type="button"
-                                onClick={() => {
-                                  navigator.clipboard?.writeText(remoteInfo.obs_url);
-                                  notify("Copied OBS URL");
-                                }}
-                              >
-                                COPY
-                              </button>
+                            <div className="d-flex flex-column gap-2 mb-3">
+                              <div className="input-group input-group-sm">
+                                <span className="input-group-text">OBS URL (Same PC)</span>
+                                <input
+                                  id="op-obs-url"
+                                  aria-label="Local OBS Overlay URL"
+                                  className="form-control font-monospace"
+                                  value={remoteInfo.obs_local_url || `http://127.0.0.1:${remoteInfo.port}/obs`}
+                                  readOnly
+                                />
+                                <button
+                                  id="op-obs-copy-url"
+                                  aria-label="Copy Same-PC OBS Overlay URL"
+                                  className="btn btn-secondary"
+                                  type="button"
+                                  onClick={() => {
+                                    const localUrl =
+                                      remoteInfo.obs_local_url ||
+                                      `http://127.0.0.1:${remoteInfo.port}/obs`;
+                                    navigator.clipboard?.writeText(localUrl);
+                                    notify("Copied local OBS URL (127.0.0.1)");
+                                  }}
+                                >
+                                  COPY
+                                </button>
+                                <button
+                                  id="op-obs-test-signal"
+                                  aria-label="Toggle OBS Test Overlay"
+                                  className={`btn ${config.obs.test_overlay ? "btn-warning" : "btn-outline-info"}`}
+                                  type="button"
+                                  onClick={() =>
+                                    saveObs({ ...config.obs, test_overlay: !config.obs.test_overlay })
+                                  }
+                                >
+                                  {config.obs.test_overlay ? "STOP TEST" : "TEST OBS"}
+                                </button>
+                              </div>
+                              <div className="input-group input-group-sm">
+                                <span className="input-group-text">OBS URL (2nd PC LAN)</span>
+                                <input
+                                  id="op-obs-lan-url"
+                                  aria-label="LAN OBS Overlay URL"
+                                  className="form-control font-monospace"
+                                  value={remoteInfo.obs_url}
+                                  readOnly
+                                />
+                                <button
+                                  id="op-obs-copy-lan-url"
+                                  aria-label="Copy LAN OBS Overlay URL"
+                                  className="btn btn-outline-secondary"
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard?.writeText(remoteInfo.obs_url);
+                                    notify("Copied LAN OBS URL");
+                                  }}
+                                >
+                                  COPY LAN
+                                </button>
+                              </div>
                             </div>
                           )}
 
@@ -3688,7 +3806,11 @@ export function OperatorPage() {
           obs={config.obs}
           presentation={snapshot?.presentation ?? null}
           fonts={fontsList}
-          obsUrl={remoteInfo?.obs_url || `${window.location.origin}/obs`}
+          obsUrl={
+            remoteInfo?.obs_local_url ||
+            (remoteInfo ? `http://127.0.0.1:${remoteInfo.port}/obs` : `${window.location.origin}/obs`)
+          }
+          lanObsUrl={remoteInfo?.obs_url}
           sampleSong={
             activeSong
               ? {
@@ -3768,6 +3890,7 @@ export function OperatorPage() {
       {showBibleManage && (
         <BibleManageVersionModal
           bibles={bibles}
+          initialTab={bibleManageTab}
           onChanged={refreshBootstrap}
           onClose={() => setShowBibleManage(false)}
         />

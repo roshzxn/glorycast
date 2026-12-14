@@ -6,6 +6,17 @@ html, body, #root {
   margin: 0;
 }
 
+body {
+  background-color: #020617;
+}
+
+html.obs-page,
+html.obs-page body,
+html.obs-page #root {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
 body, input, button, select, textarea, .nav-tabs, .nav-link, .modal-title, .form-label {
   font-family: system-ui, -apple-system, "Noto Sans Tamil", sans-serif;
 }
