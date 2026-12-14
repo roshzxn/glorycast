@@ -1,13 +1,15 @@
+#[cfg(target_os = "linux")]
 mod native_window;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::mpsc;
 
 use anyhow::Result;
+#[cfg(target_os = "linux")]
 use native_window::NativeWindowHost;
 use tracing_subscriber::EnvFilter;
+#[cfg(target_os = "linux")]
 use vv_core::NativeWindowKind;
 use vv_db::{AppPaths, LibraryDb};
 use vv_import::import_library_folder;
@@ -37,15 +39,81 @@ fn find_web_dist() -> PathBuf {
     PathBuf::from("web/dist")
 }
 
-fn find_browser() -> Option<&'static str> {
+#[cfg(target_os = "linux")]
+fn find_chromium_app_browser() -> Option<PathBuf> {
     for bin in ["google-chrome", "brave-browser", "chromium", "chromium-browser"] {
         if let Ok(status) = Command::new("which").arg(bin).output()
             && status.status.success()
         {
-            return Some(bin);
+            return Some(PathBuf::from(bin));
         }
     }
     None
+}
+
+#[cfg(target_os = "macos")]
+fn find_chromium_app_browser() -> Option<PathBuf> {
+    let candidates = [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    ];
+    candidates.iter().map(PathBuf::from).find(|p| p.is_file())
+}
+
+#[cfg(target_os = "windows")]
+fn find_chromium_app_browser() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    for env_key in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
+        if let Some(root) = std::env::var_os(env_key) {
+            let base = PathBuf::from(root);
+            candidates.push(base.join("Google\\Chrome\\Application\\chrome.exe"));
+            candidates.push(base.join("Microsoft\\Edge\\Application\\msedge.exe"));
+            candidates.push(base.join("BraveSoftware\\Brave-Browser\\Application\\brave.exe"));
+        }
+    }
+    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+        return Some(found);
+    }
+    for bin in ["chrome.exe", "msedge.exe", "brave.exe"] {
+        if let Ok(status) = Command::new("where").arg(bin).output()
+            && status.status.success()
+        {
+            return Some(PathBuf::from(bin));
+        }
+    }
+    None
+}
+
+fn open_url_fallback(url: &str) {
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = Command::new("xdg-open").arg(url).spawn();
+}
+
+fn open_browser_app(port: u16, open_displays: bool) {
+    let operator_url = format!("http://127.0.0.1:{port}/operator");
+    let projector_url = format!("http://127.0.0.1:{port}/projector");
+    if let Some(browser) = find_chromium_app_browser() {
+        let _ = Command::new(&browser)
+            .arg(format!("--app={operator_url}"))
+            .spawn();
+        if open_displays {
+            let _ = Command::new(&browser)
+                .arg(format!("--app={projector_url}"))
+                .arg("--new-window")
+                .spawn();
+        }
+    } else {
+        open_url_fallback(&operator_url);
+        if open_displays {
+            open_url_fallback(&projector_url);
+        }
+    }
 }
 
 fn main() -> Result<()> {
@@ -143,84 +211,77 @@ fn main() -> Result<()> {
     tracing::info!("  OBS Overlay      : http://{lan_ip}:{port}/obs");
     tracing::info!("  Phone Remote     : http://{lan_ip}:{port}/remote");
 
-    let native_host = if !no_open {
-        NativeWindowHost::try_init()
-    } else {
-        None
-    };
+    #[cfg(target_os = "linux")]
+    {
+        let native_host = if !no_open {
+            NativeWindowHost::try_init()
+        } else {
+            None
+        };
 
-    if let Some(host) = native_host {
-        let monitors = host.monitors();
-        tracing::info!(
-            "Native GTK/WebKit2 desktop host enabled ({} display monitor(s) detected)",
-            monitors.len()
-        );
-        for m in &monitors {
+        if let Some(host) = native_host {
+            let monitors = host.monitors();
             tracing::info!(
-                "  Display [{}]: {} @ ({},{}) {}x{}",
-                m.index,
-                m.name,
-                m.x,
-                m.y,
-                m.width,
-                m.height
+                "Native GTK/WebKit2 desktop host enabled ({} display monitor(s) detected)",
+                monitors.len()
             );
-        }
-
-        let initial_projector = rt.block_on(async {
-            state.set_native_ui(monitors.clone()).await;
-            if open_displays {
-                let cfg = state.config.read().await.clone();
-                let (mon, full) = AppState::resolve_window_target(
-                    NativeWindowKind::Projector,
-                    &cfg,
-                    &monitors,
-                    None,
-                    None,
+            for m in &monitors {
+                tracing::info!(
+                    "  Display [{}]: {} @ ({},{}) {}x{}",
+                    m.index,
+                    m.name,
+                    m.x,
+                    m.y,
+                    m.width,
+                    m.height
                 );
-                Some((mon, full, state.window_url(NativeWindowKind::Projector)))
-            } else {
-                None
             }
-        });
 
-        let (cmd_tx, cmd_rx) = mpsc::channel();
-        let mut win_rx = state.subscribe_windows();
-        let router = build_router(state.clone());
-
-        rt.spawn(async move {
-            while let Ok(cmd) = win_rx.recv().await {
-                if cmd_tx.send(cmd).is_err() {
-                    break;
+            let initial_projector = rt.block_on(async {
+                state.set_native_ui(monitors.clone()).await;
+                if open_displays {
+                    let cfg = state.config.read().await.clone();
+                    let (mon, full) = AppState::resolve_window_target(
+                        NativeWindowKind::Projector,
+                        &cfg,
+                        &monitors,
+                        None,
+                        None,
+                    );
+                    Some((mon, full, state.window_url(NativeWindowKind::Projector)))
+                } else {
+                    None
                 }
-            }
-        });
-        rt.spawn(async move {
-            if let Err(e) = axum::serve(listener, router).await {
-                tracing::error!("HTTP server exited: {e}");
-            }
-        });
+            });
 
-        host.run(
-            format!("http://127.0.0.1:{port}/operator"),
-            initial_projector,
-            cmd_rx,
-        );
-        return Ok(());
+            let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+            let mut win_rx = state.subscribe_windows();
+            let router = build_router(state.clone());
+
+            rt.spawn(async move {
+                while let Ok(cmd) = win_rx.recv().await {
+                    if cmd_tx.send(cmd).is_err() {
+                        break;
+                    }
+                }
+            });
+            rt.spawn(async move {
+                if let Err(e) = axum::serve(listener, router).await {
+                    tracing::error!("HTTP server exited: {e}");
+                }
+            });
+
+            host.run(
+                format!("http://127.0.0.1:{port}/operator"),
+                initial_projector,
+                cmd_rx,
+            );
+            return Ok(());
+        }
     }
 
-    if !no_open
-        && let Some(browser) = find_browser()
-    {
-        let _ = Command::new(browser)
-            .arg(format!("--app=http://127.0.0.1:{port}/operator"))
-            .spawn();
-        if open_displays {
-            let _ = Command::new(browser)
-                .arg(format!("--app=http://127.0.0.1:{port}/projector"))
-                .arg("--new-window")
-                .spawn();
-        }
+    if !no_open {
+        open_browser_app(port, open_displays);
     }
 
     let router = build_router(state);

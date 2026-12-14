@@ -12,7 +12,6 @@ path = "src/main.rs"
 anyhow.workspace = true
 axum.workspace = true
 dirs.workspace = true
-libloading = "0.8"
 local-ip-address.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -22,3 +21,6 @@ vv-db = { path = "../vv-db" }
 vv-import = { path = "../vv-import" }
 vv-server = { path = "../vv-server" }
 vv-voice = { path = "../vv-voice" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"
