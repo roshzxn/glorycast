@@ -1,0 +1,23 @@
+[package]
+name = "vv-voice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+cpal.workspace = true
+once_cell.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+vv-core = { path = "../vv-core" }
+vv-db = { path = "../vv-db" }
+
+[dev-dependencies]
+rusqlite.workspace = true
