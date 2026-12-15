@@ -58,14 +58,10 @@ jobs:
             target: x86_64-pc-windows-msvc
             archive_ext: zip
             bin_name: glorycast.exe
-          - label: macOS Apple Silicon (arm64)
-            os: macos-latest
+          - label: macOS (Apple Silicon + Intel)
+            os: macos-14
             target: aarch64-apple-darwin
-            archive_ext: tar.gz
-            bin_name: glorycast
-          - label: macOS Intel (x86_64)
-            os: macos-latest
-            target: x86_64-apple-darwin
+            extra_target: x86_64-apple-darwin
             archive_ext: tar.gz
             bin_name: glorycast
 
@@ -103,6 +99,13 @@ jobs:
       - name: Build release binary
         run: cargo build --release --bin glorycast --target ${{ matrix.target }}
 
+      - name: Build extra target release binary
+        if: matrix.extra_target != ''
+        shell: bash
+        run: |
+          rustup target add "${{ matrix.extra_target }}"
+          cargo build --release --bin glorycast --target "${{ matrix.extra_target }}"
+
       - name: Download built frontend
         uses: actions/download-artifact@v4
         with:
@@ -123,15 +126,18 @@ jobs:
         if: matrix.archive_ext == 'tar.gz'
         shell: bash
         run: |
-          PKG_DIR="glorycast-${{ steps.meta.outputs.tag }}-${{ matrix.target }}"
-          mkdir -p "dist/$PKG_DIR/web"
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "dist/$PKG_DIR/${{ matrix.bin_name }}"
-          chmod +x "dist/$PKG_DIR/${{ matrix.bin_name }}"
-          cp -r web/dist "dist/$PKG_DIR/web/dist"
-          cp -r assets "dist/$PKG_DIR/assets"
-          cp README.md "dist/$PKG_DIR/README.md"
-          cp LICENSE "dist/$PKG_DIR/LICENSE"
-          tar -C dist -czf "dist/$PKG_DIR.tar.gz" "$PKG_DIR"
+          for TGT in ${{ matrix.target }} ${{ matrix.extra_target }}; do
+            [ -z "$TGT" ] && continue
+            PKG_DIR="glorycast-${{ steps.meta.outputs.tag }}-$TGT"
+            mkdir -p "dist/$PKG_DIR/web"
+            cp "target/$TGT/release/${{ matrix.bin_name }}" "dist/$PKG_DIR/${{ matrix.bin_name }}"
+            chmod +x "dist/$PKG_DIR/${{ matrix.bin_name }}"
+            cp -r web/dist "dist/$PKG_DIR/web/dist"
+            cp -r assets "dist/$PKG_DIR/assets"
+            cp README.md "dist/$PKG_DIR/README.md"
+            cp LICENSE "dist/$PKG_DIR/LICENSE"
+            tar -C dist -czf "dist/$PKG_DIR.tar.gz" "$PKG_DIR"
+          done
 
       - name: Package release archive (Windows)
         if: matrix.archive_ext == 'zip'
