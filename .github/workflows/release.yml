@@ -59,7 +59,7 @@ jobs:
             archive_ext: zip
             bin_name: glorycast.exe
           - label: macOS (Apple Silicon + Intel)
-            os: macos-14
+            os: macos-latest
             target: aarch64-apple-darwin
             extra_target: x86_64-apple-darwin
             archive_ext: tar.gz
