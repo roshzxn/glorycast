@@ -98,7 +98,7 @@ pub fn detect_verses_from_transcript(
         .split_whitespace()
         .map(|w| {
             w.chars()
-                .filter(|c| c.is_alphanumeric())
+                .filter(|&c| vv_core::is_indic_or_alnum(c))
                 .collect::<String>()
                 .to_lowercase()
         })
@@ -117,7 +117,7 @@ pub fn detect_verses_from_transcript(
                         .split_whitespace()
                         .map(|w| {
                             w.chars()
-                                .filter(|c| c.is_alphanumeric())
+                                .filter(|&c| vv_core::is_indic_or_alnum(c))
                                 .collect::<String>()
                                 .to_lowercase()
                         })
@@ -184,15 +184,11 @@ pub fn detect_verses_from_transcript(
     final_list
 }
 
-fn is_indic_or_alnum(c: char) -> bool {
-    c.is_alphanumeric() || ('\u{0900}'..='\u{0D7F}').contains(&c)
-}
-
 fn normalize_song_words(raw: &str, filter_stop_and_short: bool) -> Vec<String> {
     raw.split_whitespace()
         .map(|w| {
             w.chars()
-                .filter(|&c| is_indic_or_alnum(c))
+                .filter(|&c| vv_core::is_indic_or_alnum(c))
                 .collect::<String>()
                 .to_lowercase()
         })
@@ -600,5 +596,25 @@ mod tests {
             detect_verses_from_transcript(&db, vid, "let us read john chapter 3 verse 16", 0.45);
         assert_eq!(bible_verse_hits[0].book, 43);
         assert_eq!(bible_verse_hits[0].verse, 16);
+
+        // 6. Tamil Bible phrase recognition preserves combining marks
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO bible_verses(version_id, book, chapter, verse, word) VALUES (?1, 43, 3, 17, ?2)",
+                params![vid, "தேவன் தம்முடைய ஒரேபேறான குமாரனை அன்புகூர்ந்தார்"],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let tamil_verse_hits = detect_verses_from_transcript(
+            &db,
+            vid,
+            "தேவன் தம்முடைய குமாரனை அன்புகூர்ந்தார்",
+            0.45,
+        );
+        assert!(!tamil_verse_hits.is_empty());
+        assert_eq!(tamil_verse_hits[0].book, 43);
+        assert_eq!(tamil_verse_hits[0].verse, 17);
+        assert_eq!(tamil_verse_hits[0].match_kind, MatchKind::PhraseMatch);
     }
 }

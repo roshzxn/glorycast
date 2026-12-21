@@ -3,15 +3,18 @@ import { apiJson } from "../lib/api";
 import {
   CURATED_OBS_PRESETS,
   DEFAULT_OBS_STYLE,
+  DEFAULT_SONG_OBS_STYLE,
   OBS_ANIMATIONS,
   OBS_ANIMATION_LABELS,
   OBS_CARD_VARIANTS,
   OBS_POSITIONS,
   OBS_POSITION_LABELS,
   OBS_VARIANT_LABELS,
-  applyObsPreset,
+  applyObsPresetToProfile,
   buildObsSceneUrl,
+  findObsPreset,
   normalizeObsStyle,
+  resolveObsOverlayParams,
 } from "../lib/obsPresets";
 import { DEFAULT_THEME_PRESET } from "../lib/themeDefaults";
 import type {
@@ -81,9 +84,21 @@ export function ObsStudioModal({
 }: ObsStudioModalProps) {
   const [draft, setDraft] = useState<ObsSettings>(() => ({
     ...obs,
+    enabled: obs.enabled !== false,
+    verse_enable: obs.verse_enable !== false,
+    song_enable: obs.song_enable !== false,
+    song_separate: obs.song_separate !== false,
+    song_position: obs.song_position ?? obs.position,
+    song_show_secondary:
+      typeof obs.song_show_secondary === "boolean" ? obs.song_show_secondary : false,
+    song_max_lines: typeof obs.song_max_lines === "number" ? obs.song_max_lines : 2,
     style: normalizeObsStyle(obs.style),
+    song_style: normalizeObsStyle(obs.song_style ?? DEFAULT_SONG_OBS_STYLE),
     custom_presets: [...(obs.custom_presets ?? [])],
   }));
+  const [editProfile, setEditProfile] = useState<"verse" | "song">(() =>
+    presentation?.is_live && presentation.mode.type === "lyrics" ? "song" : "verse"
+  );
   const [tab, setTab] = useState<StudioTab>("presets");
   const [backdrop, setBackdrop] = useState<PreviewBackdrop>("sanctuary_cam");
   const [sampleKind, setSampleKind] = useState<PreviewSampleKind>(() =>
@@ -91,7 +106,9 @@ export function ObsStudioModal({
     !presentation.theme_only &&
     (presentation.mode.type === "verse" || presentation.mode.type === "lyrics")
       ? "live"
-      : "dual_verse"
+      : editProfile === "song"
+        ? "song"
+        : "dual_verse"
   );
   const [animReplayKey, setAnimReplayKey] = useState(0);
   const [customName, setCustomName] = useState("");
@@ -118,7 +135,20 @@ export function ObsStudioModal({
     return () => ro.disconnect();
   }, []);
 
-  const style = normalizeObsStyle(draft.style);
+  const songSeparate = draft.song_separate !== false;
+  const activePosition: ObsPosition =
+    editProfile === "song" ? (draft.song_position ?? draft.position) : draft.position;
+  const activeShowSecondary: boolean =
+    editProfile === "song" ? (draft.song_show_secondary ?? false) : draft.show_secondary;
+  const activeSongMaxLines: number =
+    typeof draft.song_max_lines === "number" ? draft.song_max_lines : 2;
+  const style = useMemo(
+    () =>
+      normalizeObsStyle(
+        editProfile === "song" ? (draft.song_style ?? DEFAULT_SONG_OBS_STYLE) : draft.style
+      ),
+    [editProfile, draft.song_style, draft.style]
+  );
   const fontOptions = fonts.length > 0 ? fonts : DEFAULT_FONTS;
 
   function patchDraft(patch: Partial<ObsSettings>) {
@@ -126,14 +156,48 @@ export function ObsStudioModal({
       ...prev,
       ...patch,
       style: normalizeObsStyle(patch.style ?? prev.style),
+      song_style: normalizeObsStyle(patch.song_style ?? prev.song_style ?? DEFAULT_SONG_OBS_STYLE),
     }));
   }
 
+  function setProfilePosition(pos: ObsPosition) {
+    if (editProfile === "song") {
+      patchDraft({ song_separate: true, song_position: pos });
+    } else {
+      patchDraft({ position: pos });
+    }
+  }
+
+  function setProfileShowSecondary(val: boolean) {
+    if (editProfile === "song") {
+      patchDraft({ song_separate: true, song_show_secondary: val });
+    } else {
+      patchDraft({ show_secondary: val });
+    }
+  }
+
   function patchStyle(patch: Partial<ObsOverlayStyle>) {
-    setDraft((prev) => ({
-      ...prev,
-      style: normalizeObsStyle({ ...(prev.style ?? DEFAULT_OBS_STYLE), ...patch }),
-    }));
+    if (editProfile === "song") {
+      setDraft((prev) => ({
+        ...prev,
+        song_separate: true,
+        song_style: normalizeObsStyle({
+          ...(prev.song_style ?? DEFAULT_SONG_OBS_STYLE),
+          ...patch,
+        }),
+      }));
+    } else {
+      setDraft((prev) => ({
+        ...prev,
+        style: normalizeObsStyle({ ...(prev.style ?? DEFAULT_OBS_STYLE), ...patch }),
+      }));
+    }
+  }
+
+  function switchEditProfile(next: "verse" | "song") {
+    setEditProfile(next);
+    setSampleKind(next === "song" ? "song" : "dual_verse");
+    setAnimReplayKey((k) => k + 1);
   }
 
   const previewPresentation: PresentationState = useMemo(() => {
@@ -201,22 +265,32 @@ export function ObsStudioModal({
     return base;
   }, [sampleKind, presentation, sampleSong, animReplayKey]);
 
+  const previewObs = useMemo(() => {
+    const modeType = previewPresentation.mode.type === "lyrics" ? "lyrics" : "verse";
+    return resolveObsOverlayParams(draft, "", modeType);
+  }, [draft, previewPresentation.mode.type]);
+
   const activeSceneUrl = useMemo(
     () =>
       buildObsSceneUrl(obsUrl, {
+        only: editProfile,
         presetId: style.preset_id,
         bg: draft.bg_mode,
-        pos: draft.position,
+        pos: activePosition,
       }),
-    [obsUrl, style.preset_id, draft.bg_mode, draft.position]
+    [obsUrl, editProfile, style.preset_id, draft.bg_mode, activePosition]
   );
+
+  const verseOnlyUrl = useMemo(() => buildObsSceneUrl(obsUrl, { only: "verse" }), [obsUrl]);
+  const songOnlyUrl = useMemo(() => buildObsSceneUrl(obsUrl, { only: "song" }), [obsUrl]);
 
   async function saveSettings(closeAfter: boolean) {
     setSaving(true);
     try {
       const payload: ObsSettings = {
         ...draft,
-        style,
+        style: normalizeObsStyle(draft.style),
+        song_style: normalizeObsStyle(draft.song_style ?? DEFAULT_SONG_OBS_STYLE),
         custom_presets: draft.custom_presets ?? [],
       };
       await onSaveObs(payload);
@@ -244,8 +318,8 @@ export function ObsStudioModal({
     const nextPreset: ObsPreset = {
       id,
       name: cleanName,
-      description: customDesc.trim() || `${OBS_VARIANT_LABELS[style.variant]} · ${OBS_POSITION_LABELS[draft.position]}`,
-      position: draft.position,
+      description: customDesc.trim() || `${OBS_VARIANT_LABELS[style.variant]} · ${OBS_POSITION_LABELS[activePosition]}`,
+      position: activePosition,
       style: { ...style, preset_id: id },
     };
 
@@ -255,7 +329,9 @@ export function ObsStudioModal({
 
     setDraft((prev) => ({
       ...prev,
-      style: nextPreset.style,
+      ...(editProfile === "song"
+        ? { song_separate: true, song_style: nextPreset.style }
+        : { style: nextPreset.style }),
       custom_presets: nextList,
     }));
     setCustomName("");
@@ -272,7 +348,12 @@ export function ObsStudioModal({
     setTestingScene(clean);
     setStatusMsg(null);
     try {
-      await onSaveObs({ ...draft, style, custom_presets: draft.custom_presets ?? [] });
+      await onSaveObs({
+        ...draft,
+        style: normalizeObsStyle(draft.style),
+        song_style: normalizeObsStyle(draft.song_style ?? DEFAULT_SONG_OBS_STYLE),
+        custom_presets: draft.custom_presets ?? [],
+      });
       await apiJson<{ ok: boolean }>("/api/obs/test", "POST", { scene_name: clean });
       setStatusMsg(`Triggered OBS scene "${clean}".`);
     } catch (err) {
@@ -394,7 +475,7 @@ export function ObsStudioModal({
               <i className="bi-broadcast-pin text-primary" />
               <span>OBS Overlay Studio Builder</span>
               <span className="badge text-bg-secondary fw-normal" style={{ fontSize: "0.7rem" }}>
-                {OBS_VARIANT_LABELS[style.variant]} · {OBS_POSITION_LABELS[draft.position]}
+                {editProfile === "song" ? "Song Overlay" : "Verse Overlay"} · {OBS_VARIANT_LABELS[style.variant]} · {OBS_POSITION_LABELS[activePosition]}
               </span>
             </h5>
             <button
@@ -468,12 +549,13 @@ export function ObsStudioModal({
                   {renderPreviewBackdrop()}
                   <div className="position-relative w-100 h-100" style={{ zIndex: 2 }}>
                     <ObsOverlayRenderer
-                      obs={draft}
+                      obs={previewObs}
                       presentation={previewPresentation}
                       width={stageBox.w}
                       height={stageBox.h}
                       previewMode
                       animationReplayKey={animReplayKey}
+                      linesOverrideApplied={activeSongMaxLines !== (obs.song_max_lines ?? 2)}
                     />
                   </div>
                   <div
@@ -499,40 +581,15 @@ export function ObsStudioModal({
                     <button
                       id="obs-copy-url-btn"
                       type="button"
-                      aria-label="Copy Base OBS URL"
+                      aria-label="Copy Smart Auto OBS URL"
                       className="btn btn-secondary"
+                      title="Single URL that auto-switches between Bible and Song OBS profiles"
                       onClick={() => {
                         navigator.clipboard?.writeText(obsUrl);
-                        setStatusMsg(`Copied local OBS URL: ${obsUrl}`);
+                        setStatusMsg(`Copied auto-switching OBS URL: ${obsUrl}`);
                       }}
                     >
                       Copy /obs
-                    </button>
-                    {lanObsUrl && lanObsUrl !== obsUrl && (
-                      <button
-                        id="obs-copy-lan-url-btn"
-                        type="button"
-                        aria-label="Copy LAN OBS URL"
-                        className="btn btn-outline-secondary"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(lanObsUrl);
-                          setStatusMsg(`Copied LAN URL (2nd PC): ${lanObsUrl}`);
-                        }}
-                      >
-                        Copy LAN
-                      </button>
-                    )}
-                    <button
-                      id="obs-copy-scene-url-btn"
-                      type="button"
-                      aria-label="Copy Preset Scene URL"
-                      className="btn btn-outline-primary"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(activeSceneUrl);
-                        setStatusMsg("Copied scene URL with ?preset= override.");
-                      }}
-                    >
-                      Copy Scene
                     </button>
                     <button
                       id="obs-test-signal-btn"
@@ -544,7 +601,8 @@ export function ObsStudioModal({
                         patchDraft({ test_overlay: nextVal });
                         void onSaveObs({
                           ...draft,
-                          style,
+                          style: normalizeObsStyle(draft.style),
+                          song_style: normalizeObsStyle(draft.song_style ?? DEFAULT_SONG_OBS_STYLE),
                           custom_presets: draft.custom_presets ?? [],
                           test_overlay: nextVal,
                         });
@@ -571,6 +629,61 @@ export function ObsStudioModal({
                       }}
                     >
                       Open /obs
+                    </button>
+                  </div>
+
+                  <div className="d-flex flex-wrap gap-1.5">
+                    <button
+                      id="obs-copy-verse-url-btn"
+                      type="button"
+                      aria-label="Copy Bible Verse Only OBS URL"
+                      className="btn btn-outline-secondary btn-sm flex-grow-1"
+                      title="Only displays Bible verses using the Bible OBS profile"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(verseOnlyUrl);
+                        setStatusMsg(`Copied Verse-only OBS URL: ${verseOnlyUrl}`);
+                      }}
+                    >
+                      Copy Verse URL (?only=verse)
+                    </button>
+                    <button
+                      id="obs-copy-song-url-btn"
+                      type="button"
+                      aria-label="Copy Song Lyrics Only OBS URL"
+                      className="btn btn-outline-secondary btn-sm flex-grow-1"
+                      title="Only displays Worship song lyrics using the Song OBS profile"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(songOnlyUrl);
+                        setStatusMsg(`Copied Song-only OBS URL: ${songOnlyUrl}`);
+                      }}
+                    >
+                      Copy Song URL (?only=song)
+                    </button>
+                    {lanObsUrl && lanObsUrl !== obsUrl && (
+                      <button
+                        id="obs-copy-lan-url-btn"
+                        type="button"
+                        aria-label="Copy LAN OBS URL"
+                        className="btn btn-outline-secondary btn-sm"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(lanObsUrl);
+                          setStatusMsg(`Copied LAN URL (2nd PC): ${lanObsUrl}`);
+                        }}
+                      >
+                        Copy LAN
+                      </button>
+                    )}
+                    <button
+                      id="obs-copy-scene-url-btn"
+                      type="button"
+                      aria-label="Copy Preset Scene URL"
+                      className="btn btn-outline-primary btn-sm"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(activeSceneUrl);
+                        setStatusMsg(`Copied ${editProfile} scene URL with ?preset= override.`);
+                      }}
+                    >
+                      Copy Scene
                     </button>
                   </div>
 
@@ -612,8 +725,101 @@ export function ObsStudioModal({
                 </div>
               </div>
 
-              {/* RIGHT PANE: 5 STUDIO CUSTOMIZER TABS */}
+              {/* RIGHT PANE: PROFILE SWITCHER + 5 STUDIO CUSTOMIZER TABS */}
               <div className="col-lg-5 d-flex flex-column">
+                <div className="gc-elevated p-2 mb-2 d-flex flex-column gap-1.5">
+                  <div className="btn-group btn-group-sm w-100" role="group" aria-label="OBS Overlay Profile Target">
+                    <button
+                      id="obs-target-verse"
+                      type="button"
+                      aria-pressed={editProfile === "verse"}
+                      className={`btn ${editProfile === "verse" ? "btn-primary" : "btn-outline-secondary"}`}
+                      onClick={() => switchEditProfile("verse")}
+                    >
+                      <i className="bi-book me-1" />
+                      Bible Verse Overlay
+                    </button>
+                    <button
+                      id="obs-target-song"
+                      type="button"
+                      aria-pressed={editProfile === "song"}
+                      className={`btn ${editProfile === "song" ? "btn-primary" : "btn-outline-secondary"}`}
+                      onClick={() => switchEditProfile("song")}
+                    >
+                      <i className="bi-music-note-beamed me-1" />
+                      Song Lyrics Overlay
+                    </button>
+                  </div>
+                  <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 small px-1">
+                    <div className="d-flex flex-wrap align-items-center gap-3">
+                      <div className="form-check form-switch mb-0">
+                        <input
+                          id="obs-master-enable"
+                          className="form-check-input"
+                          type="checkbox"
+                          checked={draft.enabled !== false}
+                          onChange={(e) => patchDraft({ enabled: e.target.checked })}
+                        />
+                        <label htmlFor="obs-master-enable" className="form-check-label fw-semibold">
+                          OBS Enabled
+                        </label>
+                      </div>
+                      <div className="form-check mb-0">
+                        <input
+                          id="obs-mode-enable"
+                          className="form-check-input"
+                          type="checkbox"
+                          checked={
+                            editProfile === "song"
+                              ? draft.song_enable !== false
+                              : draft.verse_enable !== false
+                          }
+                          onChange={(e) =>
+                            patchDraft(
+                              editProfile === "song"
+                                ? { song_enable: e.target.checked }
+                                : { verse_enable: e.target.checked }
+                            )
+                          }
+                        />
+                        <label htmlFor="obs-mode-enable" className="form-check-label">
+                          Show {editProfile === "song" ? "Songs" : "Verses"}
+                        </label>
+                      </div>
+                      <div className="form-check mb-0">
+                        <input
+                          id="obs-song-separate"
+                          className="form-check-input"
+                          type="checkbox"
+                          checked={songSeparate}
+                          onChange={(e) => patchDraft({ song_separate: e.target.checked })}
+                        />
+                        <label htmlFor="obs-song-separate" className="form-check-label">
+                          Separate Song Style
+                        </label>
+                      </div>
+                    </div>
+                    {editProfile === "song" && (
+                      <button
+                        id="obs-copy-verse-to-song"
+                        type="button"
+                        className="btn btn-outline-secondary btn-sm py-0 px-2"
+                        onClick={() => {
+                          patchDraft({
+                            song_separate: true,
+                            song_position: draft.position,
+                            song_show_secondary: draft.show_secondary,
+                            song_style: normalizeObsStyle(draft.style),
+                          });
+                          setStatusMsg("Copied Bible Verse OBS style to Song Lyrics OBS profile.");
+                        }}
+                      >
+                        Copy from Verse
+                      </button>
+                    )}
+                  </div>
+                </div>
+
                 <ul className="nav gc-nav-pills nav-fill small" role="tablist">
                   {(
                     [
@@ -684,7 +890,7 @@ export function ObsStudioModal({
                                       aria-label={`Apply custom preset ${p.name}`}
                                       className={`btn ${active ? "btn-primary" : "btn-outline-primary"}`}
                                       onClick={() => {
-                                        setDraft((prev) => applyObsPreset(prev, p));
+                                        setDraft((prev) => applyObsPresetToProfile(prev, p, editProfile));
                                         setAnimReplayKey((k) => k + 1);
                                       }}
                                     >
@@ -699,11 +905,13 @@ export function ObsStudioModal({
                                       onClick={() => {
                                         const updated: ObsPreset = {
                                           ...p,
-                                          position: draft.position,
+                                          position: activePosition,
                                           style: { ...style, preset_id: p.id },
                                         };
                                         patchDraft({
-                                          style: updated.style,
+                                          ...(editProfile === "song"
+                                            ? { song_separate: true, song_style: updated.style }
+                                            : { style: updated.style }),
                                           custom_presets: (draft.custom_presets ?? []).map((x) =>
                                             x.id === p.id ? updated : x
                                           ),
@@ -735,7 +943,7 @@ export function ObsStudioModal({
                         </div>
                       )}
 
-                      <div className="fw-semibold">Curated Broadcast Presets (10)</div>
+                      <div className="fw-semibold">Curated Broadcast Presets ({CURATED_OBS_PRESETS.length})</div>
                       <div className="d-flex flex-column gap-1.5">
                         {CURATED_OBS_PRESETS.map((preset) => {
                           const isCurrent = style.preset_id === preset.id;
@@ -750,7 +958,7 @@ export function ObsStudioModal({
                                 isCurrent ? "btn-primary" : "btn-outline-secondary"
                               }`}
                               onClick={() => {
-                                setDraft((prev) => applyObsPreset(prev, preset));
+                                setDraft((prev) => applyObsPresetToProfile(prev, preset, editProfile));
                                 setAnimReplayKey((k) => k + 1);
                               }}
                             >
@@ -807,11 +1015,11 @@ export function ObsStudioModal({
                                 id={`obs-pos-${pos}`}
                                 type="button"
                                 aria-label={`Position ${OBS_POSITION_LABELS[pos]}`}
-                                aria-pressed={draft.position === pos}
+                                aria-pressed={activePosition === pos}
                                 className={`btn btn-sm w-100 ${
-                                  draft.position === pos ? "btn-primary" : "btn-outline-secondary"
+                                  activePosition === pos ? "btn-primary" : "btn-outline-secondary"
                                 }`}
-                                onClick={() => patchDraft({ position: pos })}
+                                onClick={() => setProfilePosition(pos)}
                               >
                                 {OBS_POSITION_LABELS[pos]}
                               </button>
@@ -819,6 +1027,28 @@ export function ObsStudioModal({
                           ))}
                         </div>
                       </div>
+
+                      {editProfile === "song" && (
+                        <div>
+                          <label htmlFor="obs-song-max-lines" className="form-label mb-1 fw-semibold">
+                            OBS Song Line Limit
+                          </label>
+                          <select
+                            id="obs-song-max-lines"
+                            aria-label="OBS Song Line Limit"
+                            className="form-select form-select-sm"
+                            value={activeSongMaxLines}
+                            onChange={(e) => patchDraft({ song_max_lines: Number(e.target.value) })}
+                          >
+                            <option value={2}>2 Lines per Screen (Recommended)</option>
+                            <option value={1}>1 Line per Screen</option>
+                            <option value={0}>Full Stanza (Unsplit)</option>
+                          </select>
+                          <div className="form-text mt-1" style={{ fontSize: "0.7rem" }}>
+                            Stageview stays on the full stanza while Next/Space advances OBS 2 lines at a time with automatic single-line width fit.
+                          </div>
+                        </div>
+                      )}
 
                       <div className="row g-2">
                         <div className="col-6">
@@ -881,8 +1111,8 @@ export function ObsStudioModal({
                               id="obs-show-secondary"
                               className="form-check-input"
                               type="checkbox"
-                              checked={draft.show_secondary}
-                              onChange={(e) => patchDraft({ show_secondary: e.target.checked })}
+                              checked={activeShowSecondary}
+                              onChange={(e) => setProfileShowSecondary(e.target.checked)}
                             />
                             <label htmlFor="obs-show-secondary" className="form-check-label">
                               Show Secondary Language
@@ -1007,8 +1237,8 @@ export function ObsStudioModal({
                               id="obs-typo-show-secondary"
                               className="form-check-input"
                               type="checkbox"
-                              checked={draft.show_secondary}
-                              onChange={(e) => patchDraft({ show_secondary: e.target.checked })}
+                              checked={activeShowSecondary}
+                              onChange={(e) => setProfileShowSecondary(e.target.checked)}
                             />
                             <label htmlFor="obs-typo-show-secondary" className="form-check-label">
                               Secondary Translation
@@ -1491,8 +1721,8 @@ export function ObsStudioModal({
                                 {
                                   id: style.preset_id,
                                   name: style.preset_id,
-                                  description: `${OBS_VARIANT_LABELS[style.variant]} · ${OBS_POSITION_LABELS[draft.position]}`,
-                                  position: draft.position,
+                                  description: `${OBS_VARIANT_LABELS[style.variant]} · ${OBS_POSITION_LABELS[activePosition]}`,
+                                  position: activePosition,
                                   style,
                                 },
                                 null,
@@ -1500,7 +1730,7 @@ export function ObsStudioModal({
                               );
                               setJsonText(out);
                               navigator.clipboard?.writeText(out);
-                              setStatusMsg("Copied current OBS preset JSON.");
+                              setStatusMsg(`Copied current ${editProfile} OBS preset JSON.`);
                             }}
                           >
                             Export Preset JSON
@@ -1516,7 +1746,11 @@ export function ObsStudioModal({
                                   position: draft.position,
                                   bg_mode: draft.bg_mode,
                                   show_secondary: draft.show_secondary,
-                                  style,
+                                  style: normalizeObsStyle(draft.style),
+                                  song_separate: songSeparate,
+                                  song_position: draft.song_position ?? draft.position,
+                                  song_show_secondary: draft.song_show_secondary ?? draft.show_secondary,
+                                  song_style: normalizeObsStyle(draft.song_style ?? DEFAULT_SONG_OBS_STYLE),
                                   custom_presets: draft.custom_presets ?? [],
                                 },
                                 null,
@@ -1554,7 +1788,7 @@ export function ObsStudioModal({
                                     id: String(item.id || `imported_${Date.now()}_${idx}`),
                                     name: String(item.name || `Imported ${idx + 1}`),
                                     description: item.description ? String(item.description) : "",
-                                    position: item.position ?? draft.position,
+                                    position: item.position ?? activePosition,
                                     style: normalizeObsStyle(item.style),
                                   }));
                                 patchDraft({
@@ -1570,21 +1804,58 @@ export function ObsStudioModal({
                                         id: String(p.id || `imported_${Date.now()}_${idx}`),
                                         name: String(p.name || `Imported ${idx + 1}`),
                                         description: p.description ? String(p.description) : "",
-                                        position: p.position ?? draft.position,
+                                        position: p.position ?? activePosition,
                                         style: normalizeObsStyle(p.style),
                                       })),
                                     ]
                                   : draft.custom_presets;
-                                patchDraft({
-                                  bg_mode: parsed.bg_mode ?? draft.bg_mode,
-                                  position: parsed.position ?? draft.position,
-                                  show_secondary:
-                                    typeof parsed.show_secondary === "boolean"
-                                      ? parsed.show_secondary
-                                      : draft.show_secondary,
-                                  style: nextStyle,
-                                  custom_presets: nextPresets,
-                                });
+                                if ("song_style" in parsed || "song_position" in parsed) {
+                                  patchDraft({
+                                    bg_mode: parsed.bg_mode ?? draft.bg_mode,
+                                    position: parsed.position ?? draft.position,
+                                    show_secondary:
+                                      typeof parsed.show_secondary === "boolean"
+                                        ? parsed.show_secondary
+                                        : draft.show_secondary,
+                                    style: nextStyle,
+                                    song_separate:
+                                      typeof parsed.song_separate === "boolean"
+                                        ? parsed.song_separate
+                                        : songSeparate,
+                                    song_position: parsed.song_position ?? draft.song_position,
+                                    song_show_secondary:
+                                      typeof parsed.song_show_secondary === "boolean"
+                                        ? parsed.song_show_secondary
+                                        : draft.song_show_secondary,
+                                    song_style: parsed.song_style
+                                      ? normalizeObsStyle(parsed.song_style)
+                                      : draft.song_style,
+                                    custom_presets: nextPresets,
+                                  });
+                                } else {
+                                  patchDraft({
+                                    bg_mode: parsed.bg_mode ?? draft.bg_mode,
+                                    ...(editProfile === "song"
+                                      ? {
+                                          song_separate: true,
+                                          song_position: parsed.position ?? activePosition,
+                                          song_show_secondary:
+                                            typeof parsed.show_secondary === "boolean"
+                                              ? parsed.show_secondary
+                                              : activeShowSecondary,
+                                          song_style: nextStyle,
+                                        }
+                                      : {
+                                          position: parsed.position ?? draft.position,
+                                          show_secondary:
+                                            typeof parsed.show_secondary === "boolean"
+                                              ? parsed.show_secondary
+                                              : draft.show_secondary,
+                                          style: nextStyle,
+                                        }),
+                                    custom_presets: nextPresets,
+                                  });
+                                }
                                 setStatusMsg("Applied imported OBS preset/settings JSON.");
                               } else if (parsed && typeof parsed === "object") {
                                 patchStyle(parsed as Partial<ObsOverlayStyle>);
@@ -1620,8 +1891,16 @@ export function ObsStudioModal({
               aria-label="Reset OBS Style to Sapphire Default"
               className="btn btn-outline-warning btn-sm"
               onClick={() => {
-                setDraft((prev) => applyObsPreset(prev, CURATED_OBS_PRESETS[0]));
-                setStatusMsg("Reset style to Sapphire Broadcast Accent.");
+                const defaultPreset =
+                  editProfile === "song"
+                    ? findObsPreset("cinema_outline") ?? CURATED_OBS_PRESETS[0]
+                    : CURATED_OBS_PRESETS[0];
+                setDraft((prev) => applyObsPresetToProfile(prev, defaultPreset, editProfile));
+                setStatusMsg(
+                  editProfile === "song"
+                    ? "Reset Song OBS style to Cinema Floating Subtitle."
+                    : "Reset Bible Verse OBS style to Sapphire Broadcast Accent."
+                );
               }}
             >
               Reset to Default

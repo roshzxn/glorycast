@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from "react";
-import { hexToRgba, normalizeObsStyle } from "../lib/obsPresets";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { buildObsSongDisplayLines, hexToRgba, normalizeObsStyle } from "../lib/obsPresets";
 import type { ObsAnimationKind, ObsPosition, ObsSettings, PresentationState } from "../types";
 
 const BASE_W = 1920;
 const BASE_H = 1080;
+const MIN_OBS_SONG_FONT_PX = 18;
 
 const ANIM_CLASS_MAP: Record<ObsAnimationKind, string> = {
   slide_up: "obs-anim-slide-up",
@@ -45,6 +46,7 @@ export interface ObsOverlayRendererProps {
   height?: number;
   previewMode?: boolean;
   animationReplayKey?: number;
+  linesOverrideApplied?: boolean;
 }
 
 export function ObsOverlayRenderer({
@@ -54,8 +56,10 @@ export function ObsOverlayRenderer({
   height,
   previewMode = false,
   animationReplayKey = 0,
+  linesOverrideApplied = false,
 }: ObsOverlayRendererProps) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const textBoxRef = useRef<HTMLDivElement>(null);
   const [measured, setMeasured] = useState<{ w: number; h: number }>({
     w: width ?? (typeof window !== "undefined" ? window.innerWidth : BASE_W),
     h: height ?? (typeof window !== "undefined" ? window.innerHeight : BASE_H),
@@ -104,6 +108,121 @@ export function ObsOverlayRenderer({
     !presentation.theme_only &&
     (mode.type === "verse" || mode.type === "lyrics");
 
+  const style = normalizeObsStyle(obs.style);
+  const songMaxLines =
+    typeof obs.song_max_lines === "number" && Number.isFinite(obs.song_max_lines)
+      ? Math.max(0, Math.min(8, Math.round(obs.song_max_lines)))
+      : 2;
+
+  let rawPrimary = visible ? mode.primary : "";
+  let rawSecondary = visible && obs.show_secondary ? (mode.secondary ?? "") : "";
+  let rawObsPrimary = visible && mode.type === "lyrics" ? (mode.obs_primary ?? "") : "";
+  let rawObsSecondary =
+    visible && mode.type === "lyrics" && obs.show_secondary ? (mode.obs_secondary ?? "") : "";
+  let pFont = visible ? resolveObsFont(style.primary_font, mode.primary_font) : resolveObsFont();
+  let sFont = visible ? resolveObsFont(style.secondary_font, mode.secondary_font) : resolveObsFont();
+  let pRtl = visible && mode.type === "verse" ? mode.primary_rtl : false;
+  let sRtl = visible && mode.type === "verse" ? mode.secondary_rtl : false;
+
+  const canSwapTranslations =
+    visible &&
+    presentation.theme?.swap_translations &&
+    (rawSecondary.trim().length >= 2 || rawObsSecondary.trim().length >= 2);
+  if (canSwapTranslations) {
+    [rawPrimary, rawSecondary] = [rawSecondary, rawPrimary];
+    [rawObsPrimary, rawObsSecondary] = [rawObsSecondary, rawObsPrimary];
+    [pFont, sFont] = [sFont, pFont];
+    [pRtl, sRtl] = [sRtl, pRtl];
+  }
+
+  const songLines =
+    visible && mode.type === "lyrics"
+      ? buildObsSongDisplayLines({
+          primary: rawPrimary,
+          secondary: rawSecondary,
+          obsPrimary: rawObsPrimary,
+          obsSecondary: rawObsSecondary,
+          title: mode.title,
+          isTitleSlide: mode.is_title_slide,
+          songMaxLines,
+          showSecondary: Boolean(obs.show_secondary),
+          linesOverrideApplied,
+        })
+      : null;
+
+  const strictLineCap = Boolean(songLines?.strictLineCap);
+  const primaryLines = songLines?.primaryLines ?? [];
+  const secondaryLines = songLines?.secondaryLines ?? [];
+  const primaryLinesKey = strictLineCap ? primaryLines.join("\n") : rawPrimary;
+  const secondaryLinesKey = strictLineCap ? secondaryLines.join("\n") : rawSecondary;
+  const targetPrimaryPx = style.primary_font_size_px;
+  const targetSecondaryPx = style.secondary_font_size_px;
+
+  const [fittedPrimaryPx, setFittedPrimaryPx] = useState<number>(targetPrimaryPx);
+
+  useLayoutEffect(() => {
+    if (!visible || !strictLineCap) {
+      setFittedPrimaryPx((prev) => (prev === targetPrimaryPx ? prev : targetPrimaryPx));
+      return;
+    }
+    const box = textBoxRef.current;
+    if (!box) return;
+    const availW = Math.floor(box.clientWidth);
+    if (availW <= 40) return;
+
+    const lineEls = Array.from(box.querySelectorAll<HTMLElement>("[data-obs-lyric-line]"));
+    if (lineEls.length === 0) {
+      setFittedPrimaryPx((prev) => (prev === targetPrimaryPx ? prev : targetPrimaryPx));
+      return;
+    }
+
+    const secRatio = targetPrimaryPx > 0 ? targetSecondaryPx / targetPrimaryPx : 0.65;
+    const applyTestSize = (px: number) => {
+      const secPx = Math.max(14, Math.round(px * secRatio));
+      for (const el of lineEls) {
+        el.style.fontSize = el.dataset.obsLyricLine === "secondary" ? `${secPx}px` : `${px}px`;
+      }
+    };
+    const fitsAt = (px: number): boolean => {
+      applyTestSize(px);
+      return lineEls.every((el) => el.scrollWidth <= availW + 1);
+    };
+
+    let best = targetPrimaryPx;
+    if (!fitsAt(targetPrimaryPx)) {
+      let lo = Math.min(MIN_OBS_SONG_FONT_PX, targetPrimaryPx);
+      let hi = targetPrimaryPx;
+      best = lo;
+      while (lo <= hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (fitsAt(mid)) {
+          best = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+    }
+
+    applyTestSize(best);
+    setFittedPrimaryPx((prev) => (prev === best ? prev : best));
+  }, [
+    visible,
+    strictLineCap,
+    primaryLinesKey,
+    secondaryLinesKey,
+    targetPrimaryPx,
+    targetSecondaryPx,
+    style.primary_weight,
+    pFont,
+    sFont,
+    style.max_width_pct,
+    style.edge_margin_px,
+    style.padding_x_px,
+    safeW,
+    safeH,
+  ]);
+
   if (!visible) {
     return (
       <div
@@ -120,24 +239,20 @@ export function ObsOverlayRenderer({
     );
   }
 
-  const style = normalizeObsStyle(obs.style);
+  const effectivePrimaryPx = strictLineCap
+    ? Math.min(targetPrimaryPx, fittedPrimaryPx)
+    : targetPrimaryPx;
+  const secRatio = targetPrimaryPx > 0 ? targetSecondaryPx / targetPrimaryPx : 0.65;
+  const effectiveSecondaryPx = strictLineCap
+    ? Math.max(14, Math.round(effectivePrimaryPx * secRatio))
+    : targetSecondaryPx;
+
   const position = obs.position || "bottom_third";
   const posFlex = POSITION_FLEX_MAP[position] ?? POSITION_FLEX_MAP.bottom_third;
   const animClass = ANIM_CLASS_MAP[style.animation] ?? "";
 
-  let primary = mode.primary;
-  let secondary = obs.show_secondary ? (mode.secondary ?? "") : "";
-  let pFont = resolveObsFont(style.primary_font, mode.primary_font);
-  let sFont = resolveObsFont(style.secondary_font, mode.secondary_font);
-  let pRtl = mode.type === "verse" ? mode.primary_rtl : false;
-  let sRtl = mode.type === "verse" ? mode.secondary_rtl : false;
-
-  if (presentation.theme?.swap_translations && secondary.trim().length >= 2) {
-    [primary, secondary] = [secondary, primary];
-    [pFont, sFont] = [sFont, pFont];
-    [pRtl, sRtl] = [sRtl, pRtl];
-  }
-
+  const primary = strictLineCap ? primaryLines.join("\n") : rawPrimary;
+  const secondary = strictLineCap ? secondaryLines.join("\n") : rawSecondary;
   const hasSecondary = secondary.trim().length >= 2;
   const refHeader = mode.type === "verse" ? mode.ref_text : mode.title;
   const stanzaLabel = mode.type === "lyrics" ? (mode.stanza_label ?? "").trim() : "";
@@ -145,9 +260,11 @@ export function ObsOverlayRenderer({
     mode.type === "lyrics" && mode.show_slide_counter
       ? `${mode.slide_idx + 1}/${mode.total_slides}`
       : "";
-  const showHeader = style.show_header_badge && Boolean(refHeader.trim());
+  const isTitleSlide = mode.type === "lyrics" && Boolean(mode.is_title_slide);
+  const showHeader = !isTitleSlide && style.show_header_badge && Boolean(refHeader.trim());
 
   const copyrightText =
+    !isTitleSlide &&
     style.show_copyright &&
     (mode.copyright ?? "").trim() &&
     (mode.type !== "lyrics" || mode.show_copyright_footer !== false)
@@ -227,56 +344,128 @@ export function ObsOverlayRenderer({
     );
   };
 
+  const lyricTextKey =
+    mode.type === "lyrics"
+      ? `lt-${mode.song_id}-${mode.slide_idx}-${mode.obs_sub_index ?? 0}-${primaryLinesKey}-${secondaryLinesKey}`
+      : `vt-${presentation.revision}`;
+
   const renderTextLines = () => (
     <div
+      ref={textBoxRef}
+      key={lyricTextKey}
+      className={mode.type === "lyrics" && style.animation !== "none" ? "obs-anim-fade" : undefined}
       style={{
         display: "flex",
         flexDirection: "column",
-        gap: "8px",
+        gap: strictLineCap ? "6px" : "8px",
         textAlign: style.text_align,
         minWidth: 0,
       }}
     >
-      <div
-        style={{
-          fontFamily: pFont,
-          fontSize: `${style.primary_font_size_px}px`,
-          fontWeight: style.primary_weight,
-          color: style.primary_color,
-          direction: pRtl ? "rtl" : "ltr",
-          lineHeight: 1.32,
-          whiteSpace: "pre-wrap",
-          wordBreak: "break-word",
-          overflowWrap: "anywhere",
-          ...textEffectStyle,
-        }}
-      >
-        {primary}
-      </div>
-
-      {hasSecondary && (
+      {strictLineCap ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 }}>
+          {primaryLines.map((line, i) => (
+            <div
+              key={`${i}-${line}`}
+              data-obs-lyric-line="primary"
+              style={{
+                fontFamily: pFont,
+                fontSize: `${effectivePrimaryPx}px`,
+                fontWeight: style.primary_weight,
+                color: style.primary_color,
+                direction: pRtl ? "rtl" : "ltr",
+                lineHeight: 1.28,
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                maxWidth: "100%",
+                letterSpacing: isTitleSlide ? "0.02em" : undefined,
+                ...textEffectStyle,
+              }}
+            >
+              {line}
+            </div>
+          ))}
+        </div>
+      ) : (
         <div
           style={{
-            fontFamily: sFont,
-            fontSize: `${style.secondary_font_size_px}px`,
-            fontWeight: Math.max(400, style.primary_weight - 100),
-            color: style.secondary_color,
-            direction: sRtl ? "rtl" : "ltr",
-            lineHeight: 1.34,
+            fontFamily: pFont,
+            fontSize: `${effectivePrimaryPx}px`,
+            fontWeight: style.primary_weight,
+            color: style.primary_color,
+            direction: pRtl ? "rtl" : "ltr",
+            lineHeight: 1.32,
             whiteSpace: "pre-wrap",
             wordBreak: "break-word",
             overflowWrap: "anywhere",
-            paddingTop: "4px",
-            borderTop:
-              style.variant === "floating_outline" || style.variant === "broadcast_ticker"
-                ? undefined
-                : `1px solid ${hexToRgba(style.border_color, Math.min(0.22, style.border_opacity + 0.06))}`,
             ...textEffectStyle,
           }}
         >
-          {secondary}
+          {primary}
         </div>
       )}
+
+      {hasSecondary &&
+        (strictLineCap ? (
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: "3px",
+              minWidth: 0,
+              paddingTop: "4px",
+              borderTop:
+                style.variant === "floating_outline" || style.variant === "broadcast_ticker"
+                  ? undefined
+                  : `1px solid ${hexToRgba(style.border_color, Math.min(0.22, style.border_opacity + 0.06))}`,
+            }}
+          >
+            {secondaryLines.map((line, i) => (
+              <div
+                key={`sec-${i}-${line}`}
+                data-obs-lyric-line="secondary"
+                style={{
+                  fontFamily: sFont,
+                  fontSize: `${effectiveSecondaryPx}px`,
+                  fontWeight: Math.max(400, style.primary_weight - 100),
+                  color: style.secondary_color,
+                  direction: sRtl ? "rtl" : "ltr",
+                  lineHeight: 1.3,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  maxWidth: "100%",
+                  ...textEffectStyle,
+                }}
+              >
+                {line}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div
+            style={{
+              fontFamily: sFont,
+              fontSize: `${effectiveSecondaryPx}px`,
+              fontWeight: Math.max(400, style.primary_weight - 100),
+              color: style.secondary_color,
+              direction: sRtl ? "rtl" : "ltr",
+              lineHeight: 1.34,
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-word",
+              overflowWrap: "anywhere",
+              paddingTop: "4px",
+              borderTop:
+                style.variant === "floating_outline" || style.variant === "broadcast_ticker"
+                  ? undefined
+                  : `1px solid ${hexToRgba(style.border_color, Math.min(0.22, style.border_opacity + 0.06))}`,
+              ...textEffectStyle,
+            }}
+          >
+            {secondary}
+          </div>
+        ))}
 
       {copyrightText && (
         <div
@@ -375,7 +564,9 @@ export function ObsOverlayRenderer({
         }}
       >
         <div
-          key={`${presentation.revision}-${style.animation}-${animationReplayKey}`}
+          key={`${
+            mode.type === "lyrics" ? `song-${mode.song_id}` : presentation.revision
+          }-${style.animation}-${animationReplayKey}`}
           className={animClass}
           style={{
             width: `${style.max_width_pct}%`,

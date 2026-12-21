@@ -115,6 +115,44 @@ export const DEFAULT_OBS_STYLE: ObsOverlayStyle = {
   show_copyright: false,
 };
 
+export const DEFAULT_SONG_OBS_STYLE: ObsOverlayStyle = {
+  preset_id: "worship_2line_bar",
+  variant: "glass_card",
+  animation: "fade",
+  max_width_pct: 90,
+  edge_margin_px: 36,
+  padding_x_px: 32,
+  padding_y_px: 14,
+  border_radius_px: 16,
+  text_align: "center",
+  bg_color: "#090d16",
+  bg_color_secondary: "#131c2e",
+  bg_opacity: 0.8,
+  backdrop_blur_px: 14,
+  border_width_px: 1,
+  border_color: "#ffffff",
+  border_opacity: 0.14,
+  accent_color: "#38bdf8",
+  accent_width_px: 0,
+  show_header_badge: false,
+  header_uppercase: true,
+  header_bg_color: "#090d16",
+  header_bg_opacity: 0.72,
+  header_text_color: "#fde047",
+  header_font_size_px: 18,
+  primary_font: "",
+  primary_font_size_px: 38,
+  primary_color: "#ffffff",
+  primary_weight: 700,
+  secondary_font: "",
+  secondary_font_size_px: 24,
+  secondary_color: "#e2e8f0",
+  text_shadow: true,
+  text_outline_px: 0,
+  text_outline_color: "#000000",
+  show_copyright: false,
+};
+
 export function normalizeObsStyle(raw?: Partial<ObsOverlayStyle> | null): ObsOverlayStyle {
   const r = raw ?? {};
   return {
@@ -183,6 +221,15 @@ export function normalizeObsStyle(raw?: Partial<ObsOverlayStyle> | null): ObsOve
 }
 
 export const CURATED_OBS_PRESETS: ObsPreset[] = [
+  {
+    id: "worship_2line_bar",
+    name: "Worship 2-Line Broadcast Bar",
+    description: "Translucent dark lower-third bar locked to 2 crisp lyric lines",
+    position: "bottom_third",
+    style: normalizeObsStyle({
+      ...DEFAULT_SONG_OBS_STYLE,
+    }),
+  },
   {
     id: "sapphire_accent",
     name: "Sapphire Broadcast Accent",
@@ -480,22 +527,97 @@ export function findObsPreset(
 }
 
 export function applyObsPreset(obs: ObsSettings, preset: ObsPreset): ObsSettings {
+  return applyObsPresetToProfile(obs, preset, "verse");
+}
+
+export function applyObsPresetToProfile(
+  obs: ObsSettings,
+  preset: ObsPreset,
+  target: "verse" | "song"
+): ObsSettings {
+  const nextPos =
+    preset.position && VALID_POSITIONS.has(preset.position)
+      ? preset.position
+      : target === "song"
+        ? obs.song_position ?? obs.position
+        : obs.position;
+  const nextStyle = normalizeObsStyle({
+    ...preset.style,
+    preset_id: preset.id,
+  });
+  if (target === "song") {
+    return {
+      ...obs,
+      song_separate: true,
+      song_position: nextPos,
+      song_style: nextStyle,
+    };
+  }
   return {
     ...obs,
-    position: preset.position && VALID_POSITIONS.has(preset.position) ? preset.position : obs.position,
-    style: normalizeObsStyle({
-      ...preset.style,
-      preset_id: preset.id,
-    }),
+    position: nextPos,
+    style: nextStyle,
   };
 }
 
-export function resolveObsOverlayParams(obs: ObsSettings, search: string): ObsSettings {
-  let effective: ObsSettings = {
+export function resolveEffectiveObsForMode(
+  obs: ObsSettings,
+  modeType: "verse" | "lyrics"
+): ObsSettings {
+  const songMaxLines =
+    typeof obs.song_max_lines === "number" && Number.isFinite(obs.song_max_lines)
+      ? Math.max(0, Math.min(8, Math.round(obs.song_max_lines)))
+      : 2;
+  const useSongProfile = modeType === "lyrics" && obs.song_separate !== false;
+  if (useSongProfile) {
+    return {
+      ...obs,
+      position:
+        obs.song_position && VALID_POSITIONS.has(obs.song_position)
+          ? obs.song_position
+          : obs.position,
+      show_secondary:
+        typeof obs.song_show_secondary === "boolean"
+          ? obs.song_show_secondary
+          : false,
+      song_max_lines: songMaxLines,
+      style: normalizeObsStyle(obs.song_style ?? DEFAULT_SONG_OBS_STYLE),
+      custom_presets: obs.custom_presets ?? [],
+    };
+  }
+  return {
     ...obs,
+    song_max_lines: songMaxLines,
     style: normalizeObsStyle(obs.style),
     custom_presets: obs.custom_presets ?? [],
   };
+}
+
+export function parseObsFilterMode(search: string): "all" | "verse" | "song" {
+  if (!search) return "all";
+  const params = new URLSearchParams(search.startsWith("?") ? search : `?${search}`);
+  const only = params.get("only")?.trim().toLowerCase();
+  if (only === "song" || only === "lyrics") return "song";
+  if (only === "verse" || only === "bible") return "verse";
+  return "all";
+}
+
+export function parseObsLinesOverride(search: string): number | null {
+  if (!search) return null;
+  const params = new URLSearchParams(search.startsWith("?") ? search : `?${search}`);
+  const raw = params.get("lines")?.trim();
+  if (!raw) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(8, Math.round(n)));
+}
+
+export function resolveObsOverlayParams(
+  obs: ObsSettings,
+  search: string,
+  modeType: "verse" | "lyrics" = "verse"
+): ObsSettings {
+  let effective: ObsSettings = resolveEffectiveObsForMode(obs, modeType);
 
   if (!search) {
     return effective;
@@ -520,15 +642,117 @@ export function resolveObsOverlayParams(obs: ObsSettings, search: string): ObsSe
     effective = { ...effective, position: posParam };
   }
 
+  const linesParam = parseObsLinesOverride(search);
+  if (linesParam !== null) {
+    effective = { ...effective, song_max_lines: linesParam };
+  }
+
+  const secParam = params.get("sec")?.trim().toLowerCase();
+  if (secParam === "1" || secParam === "true") {
+    effective = { ...effective, show_secondary: true };
+  } else if (secParam === "0" || secParam === "false") {
+    effective = { ...effective, show_secondary: false };
+  }
+
   return effective;
+}
+
+export interface ObsSongDisplayLines {
+  primaryLines: string[];
+  secondaryLines: string[];
+  strictLineCap: boolean;
+}
+
+function splitCleanLyricLines(raw?: string | null): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .filter(
+      (line, idx, arr) =>
+        !(
+          idx === 0 &&
+          arr.length > 1 &&
+          /^\[?\s*(?:verse|chorus|pallavi|charanam|anupallavi|bridge|pre-?chorus|tag|outro|intro)(?:\s+\d+)?\s*:?\]?$/i.test(
+            line
+          )
+        )
+    );
+}
+
+/**
+ * Resolves exact primary/secondary line arrays to display in the OBS overlay
+ * so Song mode respects `song_max_lines` strictly without overflowing into extra lines.
+ */
+export function buildObsSongDisplayLines(opts: {
+  primary: string;
+  secondary?: string | null;
+  obsPrimary?: string | null;
+  obsSecondary?: string | null;
+  title: string;
+  isTitleSlide?: boolean;
+  songMaxLines: number;
+  showSecondary: boolean;
+  linesOverrideApplied?: boolean;
+}): ObsSongDisplayLines {
+  const maxLines = Math.max(0, Math.min(8, Math.round(opts.songMaxLines)));
+  if (opts.isTitleSlide) {
+    const cleanTitle = (opts.obsPrimary || opts.primary || opts.title || "").trim();
+    const cleanSub = opts.showSecondary ? (opts.obsSecondary ?? opts.secondary ?? "").trim() : "";
+    if (maxLines === 0) {
+      return {
+        primaryLines: cleanTitle ? [cleanTitle] : [],
+        secondaryLines: cleanSub ? [cleanSub] : [],
+        strictLineCap: false,
+      };
+    }
+    return {
+      primaryLines: cleanTitle ? [cleanTitle] : [],
+      secondaryLines: cleanSub && maxLines >= 2 ? [cleanSub] : [],
+      strictLineCap: true,
+    };
+  }
+
+  if (maxLines === 0) {
+    const pLines = splitCleanLyricLines(opts.primary);
+    const sLines = opts.showSecondary ? splitCleanLyricLines(opts.secondary) : [];
+    return {
+      primaryLines: pLines,
+      secondaryLines: sLines,
+      strictLineCap: false,
+    };
+  }
+
+  const useServerSlice = !opts.linesOverrideApplied && Boolean((opts.obsPrimary ?? "").trim());
+  const srcPrimary = useServerSlice ? (opts.obsPrimary ?? "") : opts.primary;
+  const srcSecondary = opts.showSecondary
+    ? useServerSlice
+      ? (opts.obsSecondary ?? "")
+      : (opts.secondary ?? "")
+    : "";
+
+  const pLines = splitCleanLyricLines(srcPrimary);
+  const sLines = opts.showSecondary ? splitCleanLyricLines(srcSecondary) : [];
+  const hasBilingual = opts.showSecondary && sLines.length >= 1 && maxLines >= 2;
+
+  const pLimit = hasBilingual ? Math.max(1, Math.floor(maxLines / 2)) : maxLines;
+  const sLimit = hasBilingual ? Math.max(1, maxLines - pLimit) : 0;
+
+  return {
+    primaryLines: pLines.slice(0, pLimit),
+    secondaryLines: sLines.slice(0, sLimit),
+    strictLineCap: true,
+  };
 }
 
 export function buildObsSceneUrl(
   baseObsUrl: string,
-  opts?: { presetId?: string; bg?: ObsBgMode; pos?: ObsPosition }
+  opts?: { presetId?: string; bg?: ObsBgMode; pos?: ObsPosition; only?: "verse" | "song" }
 ): string {
   const cleanBase = (baseObsUrl || "/obs").split("?")[0];
   const params = new URLSearchParams();
+  if (opts?.only) params.set("only", opts.only);
   if (opts?.presetId?.trim()) params.set("preset", opts.presetId.trim());
   if (opts?.bg) params.set("bg", opts.bg);
   if (opts?.pos) params.set("pos", opts.pos);

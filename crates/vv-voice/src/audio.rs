@@ -137,7 +137,7 @@ pub fn start_capture(
                     let resampled = resample_to_16k(&mono_src, src_rate);
                     let rms = calc_rms(&resampled);
                     ticks += 1;
-                    if ticks % 3 == 0 {
+                    if ticks.is_multiple_of(3) {
                         let _ = events_tx.try_send(AudioCaptureEvent::LevelRms(rms));
                     }
 

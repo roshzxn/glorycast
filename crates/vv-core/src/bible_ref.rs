@@ -157,7 +157,7 @@ pub fn parse_bible_ref(input: &str, custom_booknames: Option<&[String]>) -> Resu
     };
 
     let book = find_book_number(&book_str, custom_booknames)
-        .ok_or_else(|| BibleRefError::UnknownBook(book_str))?;
+        .ok_or(BibleRefError::UnknownBook(book_str))?;
 
     let mut chapter: u16 = 1;
     let mut verse: u16 = 1;
@@ -264,14 +264,10 @@ fn parse_spoken_number_stream(tokens: &[String], idx: &mut usize) -> Option<u16>
 }
 
 pub fn extract_spoken_refs(transcript: &str) -> Vec<SpokenRefMatch> {
-    let cleaned = transcript
-        .replace(':', " ")
-        .replace(',', " ")
-        .replace('.', " ")
-        .replace('-', " ");
+    let cleaned = transcript.replace([':', ',', '.', '-'], " ");
     let raw_tokens: Vec<String> = cleaned
         .split_whitespace()
-        .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+        .map(|t| t.trim_matches(|c: char| !crate::is_indic_or_alnum(c)).to_lowercase())
         .filter(|t| !t.is_empty())
         .collect();
 
@@ -376,5 +372,10 @@ mod tests {
         assert_eq!(tamil_hits[0].reference.book, 19);
         assert_eq!(tamil_hits[0].reference.chapter, 23);
         assert_eq!(tamil_hits[0].reference.verse, 1);
+
+        let tamil_unicode = extract_spoken_refs("லூக்கா 2:11 மற்றும் ஆதியாகமம் 1 1");
+        assert_eq!(tamil_unicode.len(), 2);
+        assert_eq!(tamil_unicode[0].reference, BibleRef { book: 42, chapter: 2, verse: 11, end_verse: None });
+        assert_eq!(tamil_unicode[1].reference, BibleRef { book: 1, chapter: 1, verse: 1, end_verse: None });
     }
 }

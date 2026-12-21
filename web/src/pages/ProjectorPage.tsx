@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Maximize2 } from "lucide-react";
 import { SlideCanvas } from "../components/SlideCanvas";
+import { isMainProjectorActive } from "../lib/presenters";
 import { useLiveSocket } from "../lib/ws";
 
 export function ProjectorPage() {
@@ -57,6 +58,8 @@ export function ProjectorPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [sendCommand]);
 
+  const mainActive = snapshot ? isMainProjectorActive(snapshot) : false;
+
   return (
     <div
       ref={wrapRef}
@@ -64,11 +67,15 @@ export function ProjectorPage() {
       className="w-screen h-screen bg-black flex items-center justify-center relative overflow-hidden group"
     >
       {snapshot ? (
-        <SlideCanvas
-          presentation={snapshot.presentation}
-          width={Math.max(1, Math.floor(box.w))}
-          height={Math.max(1, Math.floor(box.h))}
-        />
+        mainActive ? (
+          <SlideCanvas
+            presentation={snapshot.presentation}
+            width={Math.max(1, Math.floor(box.w))}
+            height={Math.max(1, Math.floor(box.h))}
+          />
+        ) : (
+          <div className="w-full h-full bg-black" />
+        )
       ) : (
         <div className="text-slate-500 text-sm">
           {connected ? "Waiting for state..." : "Connecting to GloryCast..."}

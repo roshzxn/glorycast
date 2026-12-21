@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { apiGet, apiJson } from "../lib/api";
+import { resolveBackendUrl } from "../lib/backend";
 import { extractChordDiagramFiles, parseChordLines } from "../lib/chords";
 import type { ChordRecord, SongRecord } from "../types";
 
@@ -359,7 +360,7 @@ export function ChordsModal({
                             <div key={d.chord} className="border rounded p-2 text-center bg-white text-dark">
                               <div className="fw-bold small text-primary">{d.chord}</div>
                               <img
-                                src={`/media/chords/${rightTab}/${d.file}`}
+                                src={resolveBackendUrl(`/media/chords/${rightTab}/${d.file}`)}
                                 alt={d.chord}
                                 style={{ width: 72, height: 72, objectFit: "contain" }}
                                 onError={(e) => {

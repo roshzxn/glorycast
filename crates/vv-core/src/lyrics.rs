@@ -96,8 +96,7 @@ fn clean_slide(raw: &str, hide_stanza_num: bool) -> String {
             lines.remove(0);
         }
         let body = lines.join("\n");
-        let stripped = STANZA_PREFIX_RE.replace(body.trim(), "").trim().to_string();
-        stripped
+        STANZA_PREFIX_RE.replace(body.trim(), "").trim().to_string()
     } else {
         trimmed.to_string()
     }
@@ -118,10 +117,13 @@ fn split_block_by_headers(block: &str) -> Vec<String> {
     let mut curr: Vec<&str> = Vec::new();
     for line in lines {
         let trimmed = line.trim();
-        let has_content = curr.iter().any(|l| !l.trim().is_empty());
+        let has_lyric_content = curr.iter().any(|l| {
+            let t = l.trim();
+            !t.is_empty() && !STANZA_HEADER_LINE_RE.is_match(t)
+        });
         let is_boundary = STANZA_HEADER_LINE_RE.is_match(trimmed)
             || NUMBERED_LINE_START_RE.is_match(trimmed);
-        if has_content && is_boundary {
+        if has_lyric_content && is_boundary {
             out.push(curr.join("\n"));
             curr.clear();
         }
@@ -164,7 +166,7 @@ fn split_raw_slides(raw: &str) -> Vec<String> {
     stanzas
 }
 
-fn chunk_lines(slide: &str, lines_per_slide: usize) -> Vec<String> {
+pub fn chunk_lines(slide: &str, lines_per_slide: usize) -> Vec<String> {
     let lines: Vec<&str> = slide.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     if lines_per_slide == 0 || lines.len() <= lines_per_slide {
         return vec![lines.join("\n")];
@@ -173,6 +175,94 @@ fn chunk_lines(slide: &str, lines_per_slide: usize) -> Vec<String> {
         .chunks(lines_per_slide)
         .map(|group| group.join("\n"))
         .collect()
+}
+
+/// Result of slicing a single song stanza slide for OBS line-limited broadcast presentation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObsSongSlice {
+    pub obs_primary: String,
+    pub obs_secondary: Option<String>,
+    pub obs_sub_index: usize,
+    pub obs_sub_count: usize,
+}
+
+/// Slices a stanza slide into sub-pages (`song_max_lines`, e.g., 2 lines) for OBS overlay
+/// while leaving Stageview/Projector stanza text untouched.
+pub fn compute_obs_song_slice(
+    primary: &str,
+    secondary: Option<&str>,
+    is_title_slide: bool,
+    song_max_lines: u8,
+    song_show_secondary: bool,
+    requested_sub_index: usize,
+) -> ObsSongSlice {
+    if is_title_slide {
+        return ObsSongSlice {
+            obs_primary: primary.trim().to_string(),
+            obs_secondary: secondary
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            obs_sub_index: 0,
+            obs_sub_count: 1,
+        };
+    }
+
+    let clean_p = clean_slide(primary, true);
+    let clean_p = if clean_p.is_empty() {
+        primary.trim().to_string()
+    } else {
+        clean_p
+    };
+    let clean_s = secondary
+        .map(|s| {
+            let cleaned = clean_slide(s, true);
+            if cleaned.is_empty() {
+                s.trim().to_string()
+            } else {
+                cleaned
+            }
+        })
+        .filter(|s| s.chars().count() >= 2);
+
+    let max_lines = song_max_lines as usize;
+    if max_lines == 0 {
+        return ObsSongSlice {
+            obs_primary: clean_p,
+            obs_secondary: clean_s,
+            obs_sub_index: 0,
+            obs_sub_count: 1,
+        };
+    }
+
+    let has_bilingual = song_show_secondary && clean_s.is_some();
+    let per_lang_lines = if has_bilingual && max_lines >= 2 {
+        (max_lines / 2).max(1)
+    } else {
+        max_lines
+    };
+
+    let p_chunks = chunk_lines(&clean_p, per_lang_lines);
+    let s_chunks = clean_s
+        .as_deref()
+        .map(|s| chunk_lines(s, per_lang_lines))
+        .unwrap_or_default();
+
+    let sub_count = if has_bilingual {
+        p_chunks.len().max(s_chunks.len()).max(1)
+    } else {
+        p_chunks.len().max(1)
+    };
+    let clamped = requested_sub_index.min(sub_count - 1);
+    let obs_primary = p_chunks.get(clamped).cloned().unwrap_or_default();
+    let obs_secondary = s_chunks.get(clamped).cloned().filter(|s| !s.is_empty());
+
+    ObsSongSlice {
+        obs_primary,
+        obs_secondary,
+        obs_sub_index: clamped,
+        obs_sub_count: sub_count,
+    }
 }
 
 /// Metadata used to build an optional Slide 0 Title Intro card before stanza slides.
@@ -542,5 +632,41 @@ mod tests {
         assert_eq!(slides[1].stanza_label.as_deref(), Some("Verse 1"));
         assert_eq!(slides[2].index, 2);
         assert_eq!(slides[2].stanza_label.as_deref(), Some("Pallavi"));
+    }
+
+    #[test]
+    fn obs_song_slice_splits_six_line_stanza_into_two_line_chunks() {
+        let stanza = "[Chorus]\nLine 1\nLine 2\nLine 3\nLine 4\nLine 5";
+        let s0 = compute_obs_song_slice(stanza, Some("Sec 1\nSec 2"), false, 2, false, 0);
+        assert_eq!(s0.obs_sub_count, 3);
+        assert_eq!(s0.obs_sub_index, 0);
+        assert_eq!(s0.obs_primary, "Line 1\nLine 2");
+
+        let s1 = compute_obs_song_slice(stanza, None, false, 2, false, 1);
+        assert_eq!(s1.obs_sub_index, 1);
+        assert_eq!(s1.obs_primary, "Line 3\nLine 4");
+
+        let s2 = compute_obs_song_slice(stanza, None, false, 2, false, 99);
+        assert_eq!(s2.obs_sub_index, 2);
+        assert_eq!(s2.obs_primary, "Line 5");
+
+        // Bilingual mode when secondary explicitly enabled keeps 1 primary + 1 secondary = 2 lines
+        let bi = compute_obs_song_slice(
+            "Line 1\nLine 2",
+            Some("Trans 1\nTrans 2"),
+            false,
+            2,
+            true,
+            1,
+        );
+        assert_eq!(bi.obs_sub_count, 2);
+        assert_eq!(bi.obs_primary, "Line 2");
+        assert_eq!(bi.obs_secondary.as_deref(), Some("Trans 2"));
+
+        // Title slide stays unsplit
+        let ti = compute_obs_song_slice("Amazing Grace", Some("Sub"), true, 2, false, 3);
+        assert_eq!(ti.obs_sub_count, 1);
+        assert_eq!(ti.obs_sub_index, 0);
+        assert_eq!(ti.obs_primary, "Amazing Grace");
     }
 }

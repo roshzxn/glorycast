@@ -1,14 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import type { LiveSnapshot } from "../types";
+import { resolveBackendUrl, resolveBackendWsUrl, useBackendUrl } from "./backend";
+import type { LiveSnapshot, ScheduleItem } from "../types";
 
 export function useLiveSocket(role: string, queryExtra = "", enabled = true) {
+  const backendUrl = useBackendUrl();
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
+  const [schedule, setSchedule] = useState<ScheduleItem[] | null>(null);
   const [connected, setConnected] = useState(false);
   const [voiceRms, setVoiceRms] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
+    setSnapshot(null);
+    setSchedule(null);
+    setVoiceRms(0);
+    setErrorMsg(null);
     if (!enabled) {
       setConnected(false);
       return;
@@ -20,11 +27,14 @@ export function useLiveSocket(role: string, queryExtra = "", enabled = true) {
 
     async function fetchStateSnapshot() {
       try {
-        const res = await fetch("/api/state", { cache: "no-store" });
+        const res = await fetch(resolveBackendUrl("/api/state", backendUrl), { cache: "no-store" });
         if (!res.ok || cancelled) return;
         const data = await res.json();
         if (!cancelled && data?.snapshot) {
           setSnapshot(data.snapshot as LiveSnapshot);
+        }
+        if (!cancelled && Array.isArray(data?.schedule)) {
+          setSchedule(data.schedule as ScheduleItem[]);
         }
       } catch {
         // Ignore transient offline bootstrap fetch failures
@@ -32,14 +42,12 @@ export function useLiveSocket(role: string, queryExtra = "", enabled = true) {
     }
 
     function connect() {
-      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const host = window.location.host;
       const qs = new URLSearchParams({ role });
       if (queryExtra) {
         const extra = new URLSearchParams(queryExtra);
         extra.forEach((v, k) => qs.set(k, v));
       }
-      const url = `${proto}//${host}/ws?${qs.toString()}`;
+      const url = resolveBackendWsUrl(`/ws?${qs.toString()}`, backendUrl);
       const ws = new WebSocket(url);
       wsRef.current = ws;
 
@@ -73,6 +81,8 @@ export function useLiveSocket(role: string, queryExtra = "", enabled = true) {
           const parsed = JSON.parse(msg.data);
           if (parsed.event === "snapshot") {
             setSnapshot(parsed as LiveSnapshot);
+          } else if (parsed.event === "schedule_updated" && Array.isArray(parsed.schedule)) {
+            setSchedule(parsed.schedule as ScheduleItem[]);
           } else if (parsed.event === "voice_level") {
             setVoiceRms(parsed.rms ?? 0);
           } else if (parsed.event === "error") {
@@ -98,7 +108,7 @@ export function useLiveSocket(role: string, queryExtra = "", enabled = true) {
       if (pollTimer) window.clearInterval(pollTimer);
       wsRef.current?.close();
     };
-  }, [role, queryExtra, enabled]);
+  }, [role, queryExtra, enabled, backendUrl]);
 
   function sendCommand(payload: Record<string, unknown>) {
     const ws = wsRef.current;
@@ -107,5 +117,5 @@ export function useLiveSocket(role: string, queryExtra = "", enabled = true) {
     }
   }
 
-  return { snapshot, connected, voiceRms, errorMsg, sendCommand };
+  return { snapshot, schedule, connected, voiceRms, errorMsg, sendCommand };
 }

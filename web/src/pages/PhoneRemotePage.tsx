@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { ObsSubPagerBar, ObsSubPagerPills } from "../components/ObsSubPagerPills";
 import { ResponsiveSlideCanvas } from "../components/SlideCanvas";
 import { apiGet, apiJson } from "../lib/api";
+import { useBackendUrl } from "../lib/backend";
 import { BIBLE_BOOKS } from "../lib/books";
 import { useLiveSocket } from "../lib/ws";
 import type {
@@ -14,6 +16,7 @@ import type {
 type RemoteTab = "bible" | "songs" | "schedule";
 
 export function PhoneRemotePage() {
+  const backendUrl = useBackendUrl();
   const [info, setInfo] = useState<RemoteInfo | null>(null);
   const [token, setToken] = useState<string>(
     () => sessionStorage.getItem("vv_remote_token") || ""
@@ -21,7 +24,6 @@ export function PhoneRemotePage() {
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
   const [tab, setTab] = useState<RemoteTab>("bible");
-  const [schedule, setSchedule] = useState<ScheduleItem[]>([]);
 
   // Bible
   const [refInput, setRefInput] = useState("");
@@ -39,14 +41,11 @@ export function PhoneRemotePage() {
     document.documentElement.setAttribute("data-bs-theme", "dark");
     document.documentElement.setAttribute("data-gc-theme", "oled");
     let cancelled = false;
+    setInfo(null);
     async function init() {
-      const [ri, st] = await Promise.all([
-        apiGet<RemoteInfo>("/api/remote/info"),
-        apiGet<{ schedule: ScheduleItem[] }>("/api/state"),
-      ]);
+      const ri = await apiGet<RemoteInfo>("/api/remote/info");
       if (cancelled) return;
       setInfo(ri);
-      setSchedule(st.schedule || []);
       const urlPin = new URLSearchParams(window.location.search).get("pin");
       if (urlPin && ri.require_pin && !token) {
         try {
@@ -66,14 +65,20 @@ export function PhoneRemotePage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [backendUrl]);
 
   const authReady = info !== null && (!info.require_pin || token.length > 0);
-  const { snapshot, connected, sendCommand } = useLiveSocket(
+  const {
+    snapshot,
+    schedule: liveSchedule,
+    connected,
+    sendCommand,
+  } = useLiveSocket(
     "remote",
     token ? `token=${encodeURIComponent(token)}` : "",
     authReady
   );
+  const schedule = liveSchedule ?? [];
 
   useEffect(() => {
     if (!authReady || tab !== "bible") return;
@@ -287,6 +292,17 @@ export function PhoneRemotePage() {
           </button>
           <button
             type="button"
+            className={`gc-transport-btn flex-fill justify-content-center py-2 ${
+              snapshot?.presentation.theme_only ? "is-active" : ""
+            }`}
+            onClick={() => sendCommand({ action: "theme_only_toggle" })}
+            title="Theme Only"
+            aria-label="Toggle Theme Only"
+          >
+            <i className="bi-palette fs-5" />
+          </button>
+          <button
+            type="button"
             className="gc-transport-btn is-danger flex-fill justify-content-center py-2"
             onClick={() => sendCommand({ action: "close_presentation" })}
             title="Close"
@@ -314,6 +330,21 @@ export function PhoneRemotePage() {
             <i className="bi-arrow-right-circle fs-5" />
           </button>
         </div>
+
+        {snapshot?.presentation.mode.type === "lyrics" && (
+          <ObsSubPagerBar
+            id="remote-obs-sub-pager"
+            subCount={snapshot.presentation.mode.obs_sub_count ?? 1}
+            subIndex={snapshot.presentation.mode.obs_sub_index ?? 0}
+            linesPer={Math.max(1, snapshot.obs.song_max_lines ?? 2)}
+            className="gc-panel p-2 mb-3 d-flex flex-wrap align-items-center justify-content-between gap-1.5"
+            onSelectSub={(subIdx) =>
+              sendCommand({ action: "select_song_sub_slide", sub_index: subIdx })
+            }
+            onPrevStanza={() => sendCommand({ action: "prev_stanza" })}
+            onNextStanza={() => sendCommand({ action: "next_stanza" })}
+          />
+        )}
 
         {/* Tabs (BIBLE | SONGS | SCHEDULE) */}
         <ul className="nav gc-nav-pills nav-fill" role="tablist">
@@ -438,24 +469,85 @@ export function PhoneRemotePage() {
                     <strong className="text-truncate ms-2 vv-script-bold">{selectedSong.name}</strong>
                   </div>
                   <div className="list-group">
-                    {songSlides.map((sl) => (
-                      <button
-                        key={sl.index}
-                        type="button"
-                        className="list-group-item list-group-item-action text-start vv-script-bold"
-                        style={{ whiteSpace: "pre-wrap" }}
-                        onClick={() =>
-                          sendCommand({
-                            action: "present_song_slide",
-                            song_id: selectedSong.id,
-                            slide_idx: sl.index,
-                          })
-                        }
-                      >
-                        <div className="small text-primary mb-1 gc-tabular">Slide {sl.index + 1}</div>
-                        {sl.primary}
-                      </button>
-                    ))}
+                    {songSlides.map((sl) => {
+                      const isLiveSlide =
+                        snapshot?.presentation.mode.type === "lyrics" &&
+                        snapshot.presentation.mode.song_id === selectedSong.id &&
+                        snapshot.presentation.mode.slide_idx === sl.index;
+                      const badge = sl.stanza_label || (sl.is_title_slide ? "Title" : null);
+                      return (
+                        <div
+                          key={sl.index}
+                          role="button"
+                          tabIndex={0}
+                          className={`list-group-item list-group-item-action text-start vv-script-bold ${
+                            isLiveSlide ? "border-primary border-2 bg-primary/10" : ""
+                          }`}
+                          style={{ whiteSpace: "pre-wrap" }}
+                          onClick={() =>
+                            sendCommand({
+                              action: "present_song_slide",
+                              song_id: selectedSong.id,
+                              slide_idx: sl.index,
+                            })
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              sendCommand({
+                                action: "present_song_slide",
+                                song_id: selectedSong.id,
+                                slide_idx: sl.index,
+                              });
+                            }
+                          }}
+                        >
+                          <div className="d-flex justify-content-between align-items-center mb-1 gap-2">
+                            <span className="small text-primary fw-bold gc-tabular">
+                              Slide {sl.index + 1}
+                            </span>
+                            {badge && (
+                              <span className="badge text-bg-info" style={{ fontSize: "0.66rem" }}>
+                                {badge}
+                              </span>
+                            )}
+                          </div>
+                          <div>{sl.primary}</div>
+                          {sl.secondary && (
+                            <div className="small text-body-secondary mt-1 pt-1 border-top">
+                              {sl.secondary}
+                            </div>
+                          )}
+                          {isLiveSlide &&
+                            snapshot?.presentation.mode.type === "lyrics" &&
+                            (snapshot.presentation.mode.obs_sub_count ?? 1) > 1 && (
+                              <div
+                                className="d-flex flex-wrap align-items-center gap-1 mt-2 pt-1.5 border-top"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <span
+                                  className="text-info fw-semibold"
+                                  style={{ fontSize: "0.66rem" }}
+                                >
+                                  OBS:
+                                </span>
+                                <ObsSubPagerPills
+                                  subCount={snapshot.presentation.mode.obs_sub_count ?? 1}
+                                  subIndex={snapshot.presentation.mode.obs_sub_index ?? 0}
+                                  linesPer={Math.max(1, snapshot.obs.song_max_lines ?? 2)}
+                                  prefix="L"
+                                  onSelect={(subIdx) =>
+                                    sendCommand({
+                                      action: "select_song_sub_slide",
+                                      sub_index: subIdx,
+                                    })
+                                  }
+                                />
+                              </div>
+                            )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               ) : (

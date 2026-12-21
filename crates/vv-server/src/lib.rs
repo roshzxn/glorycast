@@ -83,6 +83,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Presentation / Aux / Stage
         .route("/present/verse", post(post_present_verse))
         .route("/present/song", post(post_present_song))
+        .route("/present/song-sub", post(post_present_song_sub))
         .route("/present/media", post(post_present_media))
         .route("/present/command", post(post_present_command))
         .route("/aux", post(post_aux_media).delete(delete_aux))
@@ -140,12 +141,12 @@ async fn spa_fallback(
     uri: axum::http::Uri,
 ) -> Response {
     let rel = uri.path().trim_start_matches('/');
-    if !rel.is_empty() && state.web_dist_dir.exists() {
-        if let Ok(resolved) = safe_join_canonical(&state.web_dist_dir, rel)
-            && resolved.is_file()
-        {
-            return serve_file_with_mime(&resolved);
-        }
+    if !rel.is_empty()
+        && state.web_dist_dir.exists()
+        && let Ok(resolved) = safe_join_canonical(&state.web_dist_dir, rel)
+        && resolved.is_file()
+    {
+        return serve_file_with_mime(&resolved);
     }
     serve_spa_index(&state.web_dist_dir)
 }
@@ -355,7 +356,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>, role: String) {
     // Send immediate full snapshot
     {
         let snap = state.snapshot.read().await.clone();
-        if let Ok(json_str) = serde_json::to_string(&WsServerEvent::Snapshot(snap)) {
+        if let Ok(json_str) = serde_json::to_string(&WsServerEvent::Snapshot(Box::new(snap))) {
             let _ = sender.send(Message::Text(json_str.into())).await;
         }
     }
@@ -406,6 +407,11 @@ async fn dispatch_ws_command(state: &Arc<AppState>, cmd: WsClientCommand, _role:
         WsClientCommand::PresentSongSlide { song_id, slide_idx } => {
             state.present_song_slide(song_id, slide_idx).await
         }
+        WsClientCommand::SelectSongSubSlide { sub_index } => {
+            state.select_song_sub_slide(sub_index).await
+        }
+        WsClientCommand::NextStanza => state.step_stanza(true).await,
+        WsClientCommand::PrevStanza => state.step_stanza(false).await,
         WsClientCommand::AuxMedia {
             asset_url,
             kind,
@@ -428,6 +434,7 @@ async fn dispatch_ws_command(state: &Arc<AppState>, cmd: WsClientCommand, _role:
             show_time,
             green_screen,
         } => {
+            let mut updated_cfg: Option<vv_core::AppConfig> = None;
             {
                 let mut snap = state.snapshot.write().await;
                 if let Some(m) = alert_message {
@@ -435,15 +442,27 @@ async fn dispatch_ws_command(state: &Arc<AppState>, cmd: WsClientCommand, _role:
                 }
                 if let Some(st) = show_time {
                     snap.stage.show_time = st;
+                    snap.stage.settings.show_time = st;
                 }
                 if let Some(gs) = green_screen {
                     snap.stage.green_screen = gs;
+                    snap.stage.settings.green_screen = gs;
+                }
+                if show_time.is_some() || green_screen.is_some() {
+                    let mut cfg = state.config.read().await.clone();
+                    cfg.stage_monitor.show_time = snap.stage.settings.show_time;
+                    cfg.stage_monitor.green_screen = snap.stage.green_screen;
+                    updated_cfg = Some(cfg);
                 }
             }
-            state.broadcast_snapshot().await;
+            if let Some(cfg) = updated_cfg {
+                let _ = state.save_and_sync_config(cfg).await;
+            } else {
+                state.broadcast_snapshot().await;
+            }
             Ok(())
         }
-        WsClientCommand::UpdateObs { obs } => state.update_obs_settings(obs).await,
+        WsClientCommand::UpdateObs { obs } => state.update_obs_settings(*obs).await,
         WsClientCommand::AcceptVoiceCandidate { candidate_id } => {
             state.accept_voice_candidate(&candidate_id).await
         }
@@ -527,6 +546,9 @@ async fn put_schedule(
     save_schedule(&state.paths, &items)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     *state.schedule.write().await = items.clone();
+    let _ = state
+        .tx
+        .send(WsServerEvent::ScheduleUpdated { schedule: items.clone() });
     Ok(Json(items))
 }
 
@@ -1076,6 +1098,22 @@ async fn post_present_song(
 }
 
 #[derive(Deserialize)]
+struct PresentSongSubReq {
+    sub_index: usize,
+}
+
+async fn post_present_song_sub(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<PresentSongSubReq>,
+) -> ApiResult<Json<serde_json::Value>> {
+    state
+        .select_song_sub_slide(body.sub_index)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
 struct PresentMediaReq {
     kind: MediaKind,
     asset_url: String,
@@ -1110,6 +1148,14 @@ async fn post_present_command(
             .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
         "prev" => state
             .prev_slide()
+            .await
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+        "next_stanza" => state
+            .step_stanza(true)
+            .await
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+        "prev_stanza" => state
+            .step_stanza(false)
             .await
             .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
         "blank" => state.toggle_blank().await,
@@ -1239,6 +1285,7 @@ struct WindowActionReq {
     kind: NativeWindowKind,
     monitor_index: Option<usize>,
     fullscreen: Option<bool>,
+    backend_url: Option<String>,
 }
 
 async fn get_windows_status(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
@@ -1254,9 +1301,14 @@ async fn post_window_open(
     Json(body): Json<WindowActionReq>,
 ) -> Json<serde_json::Value> {
     let opened_native = state
-        .request_open_window(body.kind, body.monitor_index, body.fullscreen)
+        .request_open_window_with_backend(
+            body.kind,
+            body.monitor_index,
+            body.fullscreen,
+            body.backend_url.as_deref(),
+        )
         .await;
-    let url = state.window_url(body.kind);
+    let url = state.window_url_with_backend(body.kind, body.backend_url.as_deref());
     Json(json!({
         "ok": true,
         "mode": if opened_native { "native" } else { "browser" },
@@ -1289,6 +1341,8 @@ struct RemoteInfoResponse {
     remote_url: String,
     obs_url: String,
     obs_local_url: String,
+    obs_verse_url: String,
+    obs_song_url: String,
     require_pin: bool,
     qr_svg: String,
 }
@@ -1302,6 +1356,8 @@ async fn get_remote_info(State(state): State<Arc<AppState>>) -> ApiResult<Json<R
     let remote_url = format!("http://{ip}:{port}/remote");
     let obs_url = format!("http://{ip}:{port}/obs");
     let obs_local_url = format!("http://127.0.0.1:{port}/obs");
+    let obs_verse_url = format!("http://127.0.0.1:{port}/obs?only=verse");
+    let obs_song_url = format!("http://127.0.0.1:{port}/obs?only=song");
     let code = qrcode::QrCode::new(remote_url.as_bytes())
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let qr_svg = code
@@ -1316,6 +1372,8 @@ async fn get_remote_info(State(state): State<Arc<AppState>>) -> ApiResult<Json<R
         remote_url,
         obs_url,
         obs_local_url,
+        obs_verse_url,
+        obs_song_url,
         require_pin: cfg.remote.require_pin,
         qr_svg,
     }))
@@ -1777,8 +1835,10 @@ mod tests {
         let state = test_state();
         let app = build_router(state.clone());
 
-        let mut obs = ObsSettings::default();
-        obs.position = vv_core::ObsPosition::BottomLeft;
+        let mut obs = ObsSettings {
+            position: vv_core::ObsPosition::BottomLeft,
+            ..ObsSettings::default()
+        };
         obs.style.preset_id = "frosted-glass".to_string();
         obs.style.variant = vv_core::ObsCardVariant::GlassCard;
         obs.style.animation = vv_core::ObsAnimationKind::Fade;
@@ -1824,5 +1884,319 @@ mod tests {
         assert_eq!(loaded_cfg.obs.position, vv_core::ObsPosition::BottomLeft);
         assert_eq!(loaded_cfg.obs.style.backdrop_blur_px, 20);
         assert_eq!(loaded_cfg.obs.custom_presets.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn separate_song_presentation_and_obs_song_profile_work_independently() {
+        let state = test_state();
+        let app = build_router(state.clone());
+
+        let song = SongRecord {
+            id: 0,
+            name: "Way Maker".to_string(),
+            title2: String::new(),
+            category: "Worship".to_string(),
+            subcat: String::new(),
+            font: "Cabin".to_string(),
+            font2: String::new(),
+            lyrics: "[Chorus]\nYou are here\nMoving in our midst".to_string(),
+            lyrics2: String::new(),
+            slideseq: String::new(),
+            key: "E".to_string(),
+            tags: String::new(),
+            copy: "Sinach".to_string(),
+            notes: String::new(),
+            yvideo: String::new(),
+            bkgndfname: String::new(),
+            timestamp: String::new(),
+            rating: 0,
+            chordsavailable: false,
+            usagecount: 0,
+        };
+        let sid = state.db.upsert_song(&song).unwrap();
+
+        let mut cfg = state.config.read().await.clone();
+        cfg.background_asset = Some("verse_bg.jpg".to_string());
+        cfg.text1_color = "#ffffff".to_string();
+        cfg.song_visuals_separate = true;
+        cfg.song_background_asset = Some("worship_bg.mp4".to_string());
+        cfg.song_is_video_background = true;
+        cfg.song_text1_color = "#fef08a".to_string();
+        cfg.active_verse_theme = 0;
+        cfg.active_lyrics_theme = 1;
+        state.save_and_sync_config(cfg).await.unwrap();
+
+        // Verse presentation uses Verse visuals + theme
+        state.present_verse(43, 3, 16).await.unwrap();
+        {
+            let snap = state.snapshot.read().await;
+            assert_eq!(
+                snap.presentation.background_url.as_deref(),
+                Some("/media/backgrounds/verse_bg.jpg")
+            );
+            assert!(!snap.presentation.is_video_background);
+            assert_eq!(snap.presentation.text1_color, "#ffffff");
+        }
+
+        // Song presentation switches independently to Song visuals + theme
+        state.present_song_slide(sid, 0).await.unwrap();
+        {
+            let snap = state.snapshot.read().await;
+            assert_eq!(
+                snap.presentation.background_url.as_deref(),
+                Some("/media/backgrounds/worship_bg.mp4")
+            );
+            assert!(snap.presentation.is_video_background);
+            assert_eq!(snap.presentation.text1_color, "#fef08a");
+        }
+
+        // OBS PUT preserves separate Verse vs Song profiles + /api/remote/info returns filter URLs
+        let mut obs = ObsSettings {
+            position: vv_core::ObsPosition::TopLeft,
+            song_separate: true,
+            song_position: vv_core::ObsPosition::BottomThird,
+            song_show_secondary: false,
+            ..ObsSettings::default()
+        };
+        obs.song_style.preset_id = "frosted_glass".to_string();
+        state.update_obs_settings(obs).await.unwrap();
+
+        let ri_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/remote/info")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ri_resp.status(), StatusCode::OK);
+        let ri_bytes = axum::body::to_bytes(ri_resp.into_body(), 65536).await.unwrap();
+        let ri_json: serde_json::Value = serde_json::from_slice(&ri_bytes).unwrap();
+        assert!(ri_json["obs_verse_url"].as_str().unwrap().ends_with("/obs?only=verse"));
+        assert!(ri_json["obs_song_url"].as_str().unwrap().ends_with("/obs?only=song"));
+    }
+
+    #[tokio::test]
+    async fn obs_two_line_subpaging_steps_indep_of_stageview() {
+        let state = test_state();
+        let song = SongRecord {
+            id: 0,
+            name: "Subpaging Song".to_string(),
+            title2: String::new(),
+            category: "Tamil".to_string(),
+            subcat: String::new(),
+            font: "Baloo Thambi".to_string(),
+            font2: String::new(),
+            lyrics: "[Verse 1]\nLine 1\nLine 2\nLine 3\nLine 4\n\n[Chorus]\nHoly is the Lord\nWorthy of all praise\nForever You reign".to_string(),
+            lyrics2: "Trans 1\nTrans 2\nTrans 3\nTrans 4\n\nCh T1\nCh T2\nCh T3".to_string(),
+            slideseq: String::new(),
+            key: "C".to_string(),
+            tags: String::new(),
+            copy: String::new(),
+            notes: String::new(),
+            yvideo: String::new(),
+            bkgndfname: String::new(),
+            timestamp: String::new(),
+            rating: 0,
+            chordsavailable: false,
+            usagecount: 0,
+        };
+        let sid = state.db.upsert_song(&song).unwrap();
+
+        // Verse 1 has 4 lines -> 1 full stanza slide (Stageview), 2 OBS 2-line chunks
+        state.present_song_slide(sid, 0).await.unwrap();
+        {
+            let snap = state.snapshot.read().await;
+            match &snap.presentation.mode {
+                vv_core::PresentationMode::Lyrics {
+                    slide_idx,
+                    primary,
+                    obs_primary,
+                    obs_sub_index,
+                    obs_sub_count,
+                    ..
+                } => {
+                    assert_eq!(*slide_idx, 0);
+                    assert_eq!(primary.lines().count(), 4);
+                    assert_eq!(obs_primary, "Line 1\nLine 2");
+                    assert_eq!(*obs_sub_index, 0);
+                    assert_eq!(*obs_sub_count, 2);
+                }
+                other => panic!("Expected lyrics mode, got {other:?}"),
+            }
+        }
+
+        // Next stays on slide_idx 0 for Stageview, advances OBS to lines 3-4
+        state.next_slide().await.unwrap();
+        {
+            let snap = state.snapshot.read().await;
+            match &snap.presentation.mode {
+                vv_core::PresentationMode::Lyrics {
+                    slide_idx,
+                    primary,
+                    obs_primary,
+                    obs_sub_index,
+                    obs_sub_count,
+                    ..
+                } => {
+                    assert_eq!(*slide_idx, 0);
+                    assert_eq!(primary.lines().count(), 4);
+                    assert_eq!(obs_primary, "Line 3\nLine 4");
+                    assert_eq!(*obs_sub_index, 1);
+                    assert_eq!(*obs_sub_count, 2);
+                }
+                other => panic!("Expected lyrics mode, got {other:?}"),
+            }
+        }
+
+        // Next again moves to Chorus (slide_idx 1, sub 0)
+        state.next_slide().await.unwrap();
+        {
+            let snap = state.snapshot.read().await;
+            match &snap.presentation.mode {
+                vv_core::PresentationMode::Lyrics {
+                    slide_idx,
+                    obs_primary,
+                    obs_sub_index,
+                    obs_sub_count,
+                    ..
+                } => {
+                    assert_eq!(*slide_idx, 1);
+                    assert_eq!(obs_primary, "Holy is the Lord\nWorthy of all praise");
+                    assert_eq!(*obs_sub_index, 0);
+                    assert_eq!(*obs_sub_count, 2);
+                }
+                other => panic!("Expected lyrics mode, got {other:?}"),
+            }
+        }
+
+        // Prev from slide_idx 1 sub 0 lands back on slide_idx 0 sub 1 (Line 3/4)
+        state.prev_slide().await.unwrap();
+        {
+            let snap = state.snapshot.read().await;
+            match &snap.presentation.mode {
+                vv_core::PresentationMode::Lyrics {
+                    slide_idx,
+                    obs_primary,
+                    obs_sub_index,
+                    ..
+                } => {
+                    assert_eq!(*slide_idx, 0);
+                    assert_eq!(obs_primary, "Line 3\nLine 4");
+                    assert_eq!(*obs_sub_index, 1);
+                }
+                other => panic!("Expected lyrics mode, got {other:?}"),
+            }
+        }
+
+        // SelectSongSubSlide jumps to sub 0 directly; NextStanza jumps to slide_idx 1
+        state.select_song_sub_slide(0).await.unwrap();
+        state.step_stanza(true).await.unwrap();
+        {
+            let snap = state.snapshot.read().await;
+            match &snap.presentation.mode {
+                vv_core::PresentationMode::Lyrics {
+                    slide_idx,
+                    obs_sub_index,
+                    ..
+                } => {
+                    assert_eq!(*slide_idx, 1);
+                    assert_eq!(*obs_sub_index, 0);
+                }
+                other => panic!("Expected lyrics mode, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn two_verses_per_slide_steps_by_two_and_back_cleanly() {
+        let state = test_state();
+        let vid = state
+            .db
+            .upsert_bible_version("English KJV", "kjv.db", "Cabin", "PD", true, &[])
+            .unwrap();
+        state
+            .db
+            .with_conn(|conn| {
+                for v in 1..=5 {
+                    conn.execute(
+                        "INSERT INTO bible_verses(version_id, book, chapter, verse, word) VALUES (?1, 43, 3, ?2, ?3)",
+                        rusqlite::params![vid, v, format!("Verse text {v}")],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        let mut cfg = state.config.read().await.clone();
+        cfg.version1_id = vid;
+        cfg.two_verses_per_slide = true;
+        state.save_and_sync_config(cfg).await.unwrap();
+
+        state.present_verse(43, 3, 1).await.unwrap();
+        state.next_slide().await.unwrap();
+        {
+            let snap = state.snapshot.read().await;
+            match &snap.presentation.mode {
+                vv_core::PresentationMode::Verse { verse, ref_text, .. } => {
+                    assert_eq!(*verse, 3);
+                    assert!(ref_text.contains("3:3-4"));
+                }
+                other => panic!("Expected Verse 3:3-4, got {other:?}"),
+            }
+        }
+
+        state.next_slide().await.unwrap();
+        {
+            let snap = state.snapshot.read().await;
+            match &snap.presentation.mode {
+                vv_core::PresentationMode::Verse { verse, .. } => assert_eq!(*verse, 5),
+                other => panic!("Expected Verse 5, got {other:?}"),
+            }
+        }
+
+        state.prev_slide().await.unwrap();
+        {
+            let snap = state.snapshot.read().await;
+            match &snap.presentation.mode {
+                vv_core::PresentationMode::Verse { verse, .. } => assert_eq!(*verse, 3),
+                other => panic!("Expected back on Verse 3, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn put_schedule_broadcasts_schedule_updated_ws_event() {
+        let state = test_state();
+        let app = build_router(state.clone());
+        let mut rx = state.tx.subscribe();
+
+        let items = vec![ScheduleItem::Verse {
+            id: "sch-1".to_string(),
+            book: 43,
+            chapter: 3,
+            verse: 16,
+            label: "John 3:16".to_string(),
+        }];
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/schedule")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_string(&items).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        match rx.try_recv().unwrap() {
+            vv_core::WsServerEvent::ScheduleUpdated { schedule } => {
+                assert_eq!(schedule.len(), 1);
+            }
+            other => panic!("Expected ScheduleUpdated, got {other:?}"),
+        }
     }
 }

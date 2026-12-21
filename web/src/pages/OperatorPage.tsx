@@ -7,21 +7,35 @@ import {
 import { ChordsModal } from "../components/ChordsPanel";
 import { LyricsCustomizerPanel } from "../components/LyricsCustomizerPanel";
 import { ObsStudioModal } from "../components/ObsStudioModal";
+import { ObsSubPagerBar, ObsSubPagerPills } from "../components/ObsSubPagerPills";
 import { ResponsiveSlideCanvas } from "../components/SlideCanvas";
 import { SongEditorModal } from "../components/SongEditorModal";
+import { StageMonitorCustomizer } from "../components/StageMonitorCustomizer";
+import { normalizeStageMonitorSettings } from "../components/StageMonitorRenderer";
+import { BackendConnectModal } from "../components/BackendConnectModal";
 import { ThemeBuilderModal } from "../components/ThemeBuilderModal";
 import { VoiceDetectionDock } from "../components/VoiceDetectionDock";
-import { apiGet, apiJson } from "../lib/api";
+import { apiFetch, apiGet, apiJson } from "../lib/api";
+import {
+  formatBackendLabel,
+  getBackendBaseUrl,
+  isRemoteBackend,
+  resolveBackendUrl,
+  useBackendUrl,
+  withBackendQuery,
+} from "../lib/backend";
 import { BIBLE_BOOKS } from "../lib/books";
 import { decodeVvMarkupToText } from "../lib/lyrics";
 import {
   CURATED_OBS_PRESETS,
+  DEFAULT_SONG_OBS_STYLE,
   OBS_POSITIONS,
   OBS_POSITION_LABELS,
-  applyObsPreset,
+  applyObsPresetToProfile,
   findObsPreset,
   normalizeObsStyle,
 } from "../lib/obsPresets";
+import { isMainProjectorActive } from "../lib/presenters";
 import { useLiveSocket } from "../lib/ws";
 import type {
   AppConfig,
@@ -42,17 +56,24 @@ import type {
   SongRecord,
   SongSlidePair,
   SongSummary,
+  StageMonitorSettings,
   ThemePreset,
   UiThemeKind,
 } from "../types";
 
 const DEFAULT_SCREENS: ScreenSettings = {
   main_screen_enable: true,
+  main_verse_enable: true,
+  main_song_enable: false,
   main_monitor_index: null,
   main_fullscreen: null,
   stage_screen_enable: false,
+  stage_output_enable: true,
+  stage_verse_enable: true,
+  stage_song_enable: true,
   stage_monitor_index: null,
   stage_fullscreen: false,
+  aux_screen_enable: true,
   aux_monitor_index: null,
   aux_fullscreen: false,
   auto_open_on_present: true,
@@ -88,7 +109,14 @@ function highlightKeywords(text: string, query: string, enabled: boolean): React
 }
 
 export function OperatorPage() {
-  const { snapshot, connected, voiceRms, sendCommand } = useLiveSocket("operator");
+  const backendUrl = useBackendUrl();
+  const {
+    snapshot,
+    schedule: liveSchedule,
+    connected,
+    voiceRms,
+    sendCommand,
+  } = useLiveSocket("operator");
 
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [configCommitTick, setConfigCommitTick] = useState(0);
@@ -166,6 +194,8 @@ export function OperatorPage() {
   // Graphics & Screens
   const [auxCaption, setAuxCaption] = useState("");
   const [auxFitContain, setAuxFitContain] = useState(true);
+  const [mediaTarget, setMediaTarget] = useState<"verse" | "song">("verse");
+  const [obsTarget, setObsTarget] = useState<"verse" | "song">("verse");
   const [alertDraft, setAlertDraft] = useState("");
   const [openAccordion, setOpenAccordion] = useState<
     "main" | "stage" | "aux" | "obs" | "remote"
@@ -188,6 +218,7 @@ export function OperatorPage() {
   });
   const [showChordsModal, setShowChordsModal] = useState(false);
   const [showRemoteModal, setShowRemoteModal] = useState(false);
+  const [showBackendModal, setShowBackendModal] = useState(false);
   const [showBibleSelect, setShowBibleSelect] = useState(false);
   const [showBibleManage, setShowBibleManage] = useState(false);
   const [bibleManageTab, setBibleManageTab] = useState<"installed" | "download">("installed");
@@ -284,7 +315,19 @@ export function OperatorPage() {
   }
 
   useEffect(() => {
+    setConfig(null);
+    setThemes([]);
+    setSchedule([]);
+    setBibles([]);
+    setBackgrounds([]);
+    setCategories([]);
+    setRemoteInfo(null);
+    setActiveSong(null);
+    setActiveSlides([]);
     refreshBootstrap().catch(() => {});
+  }, [backendUrl]);
+
+  useEffect(() => {
     const id = window.setInterval(
       () =>
         setMonitorClock(
@@ -294,6 +337,10 @@ export function OperatorPage() {
     );
     return () => window.clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    if (liveSchedule) setSchedule(liveSchedule);
+  }, [liveSchedule]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -311,10 +358,13 @@ export function OperatorPage() {
 
       if (e.key === "PageUp" || e.key === "ArrowLeft" || e.key === "ArrowUp") {
         e.preventDefault();
-        sendCommand({ action: "prev_slide" });
+        sendCommand({ action: e.shiftKey ? "prev_stanza" : "prev_slide" });
       } else if (e.key === "PageDown" || e.key === "ArrowRight" || e.key === "ArrowDown") {
         e.preventDefault();
-        sendCommand({ action: "next_slide" });
+        sendCommand({ action: e.shiftKey ? "next_stanza" : "next_slide" });
+      } else if (e.key === " " && el?.tagName !== "BUTTON" && el?.tagName !== "A") {
+        e.preventDefault();
+        sendCommand({ action: e.shiftKey ? "prev_slide" : "next_slide" });
       } else if (e.key === "t" || e.key === "T") {
         sendCommand({ action: "theme_only_toggle" });
       } else if (e.key === "b" || e.key === "B") {
@@ -667,7 +717,7 @@ export function OperatorPage() {
   }
 
   async function exportSongsXml() {
-    const res = await fetch(
+    const res = await apiFetch(
       `/api/songs/export-xml${songCat ? `?cat=${encodeURIComponent(songCat)}` : ""}`
     );
     const blob = new Blob([await res.text()], { type: "application/xml" });
@@ -680,7 +730,7 @@ export function OperatorPage() {
   }
 
   async function exportChordsFile() {
-    const res = await fetch("/api/chords/export");
+    const res = await apiFetch("/api/chords/export");
     const blob = new Blob([await res.text()], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -754,18 +804,39 @@ export function OperatorPage() {
     saveConfig({ ...config, screens: nextScreens });
   }
 
+  function updateStageMonitor(patch: Partial<StageMonitorSettings>) {
+    if (!config) return;
+    const current = normalizeStageMonitorSettings(
+      config.stage_monitor,
+      snapshot?.stage.show_time,
+      snapshot?.stage.green_screen
+    );
+    saveConfig({ ...config, stage_monitor: normalizeStageMonitorSettings({ ...current, ...patch }) });
+  }
+
   async function openDisplayWindow(kind: NativeWindowKind) {
+    const targetUrl = withBackendQuery(`/${kind}`);
     try {
-      const res = await apiJson<{ ok: boolean; mode: "native" | "browser" }>(
-        "/api/windows/open",
-        "POST",
-        { kind }
-      );
+      const activeRemote = isRemoteBackend();
+      const res = activeRemote
+        ? await fetch("/api/windows/open", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ kind, backend_url: getBackendBaseUrl() }),
+          }).then(async (r) => {
+            if (!r.ok) throw new Error(await r.text());
+            return (await r.json()) as { ok: boolean; mode: "native" | "browser" };
+          })
+        : await apiJson<{ ok: boolean; mode: "native" | "browser" }>(
+            "/api/windows/open",
+            "POST",
+            { kind }
+          );
       if (res.mode === "native") return;
       const size = kind === "remote" ? "width=440,height=840" : "width=1280,height=720";
-      window.open(`/${kind}`, `vv_${kind}`, `popup=yes,${size}`);
+      window.open(targetUrl, `vv_${kind}`, `popup=yes,${size}`);
     } catch {
-      window.open(`/${kind}`, `vv_${kind}`, "popup=yes,width=1280,height=720");
+      window.open(targetUrl, `vv_${kind}`, "popup=yes,width=1280,height=720");
     }
   }
 
@@ -778,7 +849,13 @@ export function OperatorPage() {
   if (snapshot?.presentation.is_live) {
     const m = snapshot.presentation.mode;
     if (m.type === "verse") statusText = m.ref_text;
-    else if (m.type === "lyrics") statusText = `${m.title} (${m.slide_idx + 1}/${m.total_slides})`;
+    else if (m.type === "lyrics") {
+      const subSuffix =
+        (m.obs_sub_count ?? 1) > 1
+          ? ` · OBS ${(m.obs_sub_index ?? 0) + 1}/${m.obs_sub_count}`
+          : "";
+      statusText = `${m.title} (${m.slide_idx + 1}/${m.total_slides}${subSuffix})`;
+    }
     else if (m.type === "blank") statusText = "Blank";
     else if (m.type === "logo") statusText = "Logo";
     else statusText = `Media (${m.kind})`;
@@ -838,6 +915,16 @@ export function OperatorPage() {
               <div className="dropdown-menu show shadow" style={{ minWidth: "14rem" }}>
                 {m.id === "vv" && (
                   <>
+                    <button
+                      type="button"
+                      className="dropdown-item"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        setShowBackendModal(true);
+                      }}
+                    >
+                      Switch Backend PC...
+                    </button>
                     <button
                       type="button"
                       className="dropdown-item"
@@ -1230,6 +1317,21 @@ export function OperatorPage() {
                 aria-label="Phone Remote Setup"
               >
                 <i className="bi-wifi" />
+              </button>
+              <button
+                id="op-hdr-backend"
+                type="button"
+                onClick={() => setShowBackendModal(true)}
+                className={`gc-transport-btn gc-tabular ${backendUrl ? "is-active" : ""}`}
+                title={
+                  backendUrl
+                    ? `Connected to Backend PC: ${backendUrl}`
+                    : "Using Local PC Backend (click to connect to another PC)"
+                }
+                aria-label="Switch Backend PC"
+              >
+                <i className="bi-hdd-network" />
+                <span className="d-none d-xl-inline">{formatBackendLabel(backendUrl)}</span>
               </button>
             </div>
 
@@ -1835,6 +1937,7 @@ export function OperatorPage() {
                       config={config}
                       themes={themes}
                       fonts={fontsList}
+                      backgrounds={backgrounds}
                       expanded={showLyricsCustomizer}
                       onToggleExpanded={() => setShowLyricsCustomizer((v) => !v)}
                       onSaveConfig={saveConfig}
@@ -2063,6 +2166,30 @@ export function OperatorPage() {
                                       {sl.secondary}
                                     </p>
                                   )}
+                                  {isLive &&
+                                    snapshot?.presentation.mode.type === "lyrics" &&
+                                    (snapshot.presentation.mode.obs_sub_count ?? 1) > 1 && (
+                                      <div
+                                        className="d-flex flex-wrap align-items-center gap-1 mt-2 pt-1.5 border-top"
+                                        onClick={(e) => e.stopPropagation()}
+                                      >
+                                        <span className="text-body-secondary fw-semibold" style={{ fontSize: "0.66rem" }}>
+                                          OBS:
+                                        </span>
+                                        <ObsSubPagerPills
+                                          subCount={snapshot.presentation.mode.obs_sub_count ?? 1}
+                                          subIndex={snapshot.presentation.mode.obs_sub_index ?? 0}
+                                          linesPer={Math.max(1, config?.obs.song_max_lines ?? 2)}
+                                          prefix="L"
+                                          onSelect={(subIdx) =>
+                                            sendCommand({
+                                              action: "select_song_sub_slide",
+                                              sub_index: subIdx,
+                                            })
+                                          }
+                                        />
+                                      </div>
+                                    )}
                                 </div>
                               </div>
                             </div>
@@ -2393,7 +2520,7 @@ export function OperatorPage() {
                     <div className="col-6">
                       <div className="form-label fw-semibold small mb-1">ACTIVE BACKGROUND</div>
                       <img
-                        src={`/media/backgrounds/${config.background_asset || "a.jpg"}`}
+                        src={resolveBackendUrl(`/media/backgrounds/${config.background_asset || "a.jpg"}`)}
                         alt="Active Background"
                         className="img-thumbnail w-100"
                         style={{ aspectRatio: "16/9", objectFit: "cover", maxHeight: "145px" }}
@@ -2403,7 +2530,7 @@ export function OperatorPage() {
                     <div className="col-6">
                       <div className="form-label fw-semibold small mb-1">LOGO</div>
                       <img
-                        src={`/media/backgrounds/${config.logo_asset || config.background_asset || "b.jpg"}`}
+                        src={resolveBackendUrl(`/media/backgrounds/${config.logo_asset || config.background_asset || "b.jpg"}`)}
                         alt="Logo"
                         className="img-thumbnail w-100"
                         style={{ aspectRatio: "16/9", objectFit: "cover", maxHeight: "145px" }}
@@ -2468,18 +2595,94 @@ export function OperatorPage() {
                     </div>
                   </div>
 
+                  {/* Visual Setup Target (Separate Bible vs Song Backgrounds & Colors) */}
+                  <div className="gc-elevated p-2 mb-2 d-flex flex-wrap align-items-center justify-content-between gap-2 small">
+                    <div className="d-flex flex-wrap align-items-center gap-2">
+                      <span className="fw-semibold text-body-secondary">Setup Target:</span>
+                      <div className="btn-group btn-group-sm" role="group" aria-label="Media Setup Target">
+                        <button
+                          id="op-media-target-verse"
+                          type="button"
+                          aria-pressed={mediaTarget === "verse"}
+                          className={`btn ${mediaTarget === "verse" ? "btn-primary" : "btn-outline-secondary"}`}
+                          onClick={() => setMediaTarget("verse")}
+                        >
+                          Bible Verses
+                        </button>
+                        <button
+                          id="op-media-target-song"
+                          type="button"
+                          aria-pressed={mediaTarget === "song"}
+                          className={`btn ${mediaTarget === "song" ? "btn-primary" : "btn-outline-secondary"}`}
+                          onClick={() => setMediaTarget("song")}
+                        >
+                          Song Lyrics
+                        </button>
+                      </div>
+                      <div className="form-check mb-0 ms-1">
+                        <input
+                          id="op-media-song-separate"
+                          type="checkbox"
+                          className="form-check-input"
+                          checked={Boolean(config.song_visuals_separate)}
+                          onChange={(e) =>
+                            saveConfig({ ...config, song_visuals_separate: e.target.checked })
+                          }
+                        />
+                        <label htmlFor="op-media-song-separate" className="form-check-label">
+                          Separate Song Setup
+                        </label>
+                      </div>
+                    </div>
+                    <button
+                      id="op-media-clear-bg"
+                      type="button"
+                      className="btn btn-outline-secondary btn-sm"
+                      onClick={() => {
+                        if (mediaTarget === "song") {
+                          saveConfig({
+                            ...config,
+                            song_visuals_separate: true,
+                            song_background_asset: null,
+                            song_is_video_background: false,
+                          });
+                        } else {
+                          saveConfig({
+                            ...config,
+                            background_asset: null,
+                            is_video_background: false,
+                          });
+                        }
+                      }}
+                    >
+                      Clear {mediaTarget === "song" ? "Song" : "Bible"} BG
+                    </button>
+                  </div>
+
                   {/* Color Controls */}
                   <div className="row py-2">
                     <div className="col-md-6 mb-2">
-                      <div className="form-label fw-semibold small mb-1">TEXT COLOR</div>
+                      <div className="form-label fw-semibold small mb-1">
+                        {mediaTarget === "song" ? "SONG TEXT COLOR" : "BIBLE TEXT COLOR"}
+                      </div>
                       <div className="d-flex gap-1 align-items-center">
                         <label htmlFor="op-text1-color" className="btn btn-secondary btn-sm d-inline-flex align-items-center gap-1 mb-0">
                           <input
                             id="op-text1-color"
                             aria-label="Primary Text Color"
                             type="color"
-                            value={config.text1_color}
-                            onChange={(e) => saveConfig({ ...config, text1_color: e.target.value })}
+                            value={
+                              mediaTarget === "song"
+                                ? config.song_text1_color || config.text1_color
+                                : config.text1_color
+                            }
+                            onChange={(e) =>
+                              saveConfig(
+                                mediaTarget === "song"
+                                  ? { ...config, song_visuals_separate: true, song_text1_color: e.target.value }
+                                  : { ...config, text1_color: e.target.value }
+                              )
+                            }
                             style={{ width: 16, height: 16, padding: 0, border: 0 }}
                           />
                           TEXT 1
@@ -2489,8 +2692,18 @@ export function OperatorPage() {
                             id="op-text2-color"
                             aria-label="Secondary Text Color"
                             type="color"
-                            value={config.text2_color}
-                            onChange={(e) => saveConfig({ ...config, text2_color: e.target.value })}
+                            value={
+                              mediaTarget === "song"
+                                ? config.song_text2_color || config.text2_color
+                                : config.text2_color
+                            }
+                            onChange={(e) =>
+                              saveConfig(
+                                mediaTarget === "song"
+                                  ? { ...config, song_visuals_separate: true, song_text2_color: e.target.value }
+                                  : { ...config, text2_color: e.target.value }
+                              )
+                            }
                             style={{ width: 16, height: 16, padding: 0, border: 0 }}
                           />
                           TEXT 2
@@ -2498,15 +2711,27 @@ export function OperatorPage() {
                       </div>
                     </div>
                     <div className="col-md-6 mb-2">
-                      <div className="form-label fw-semibold small mb-1">OVERLAY COLOR</div>
+                      <div className="form-label fw-semibold small mb-1">
+                        {mediaTarget === "song" ? "SONG OVERLAY COLOR" : "OVERLAY COLOR"}
+                      </div>
                       <div className="d-flex gap-2 align-items-center">
                         <label htmlFor="op-layer-color" className="btn btn-secondary btn-sm d-inline-flex align-items-center gap-1 mb-0">
                           <input
                             id="op-layer-color"
                             aria-label="Background Overlay Color"
                             type="color"
-                            value={config.layer_color}
-                            onChange={(e) => saveConfig({ ...config, layer_color: e.target.value })}
+                            value={
+                              mediaTarget === "song"
+                                ? config.song_layer_color || config.layer_color
+                                : config.layer_color
+                            }
+                            onChange={(e) =>
+                              saveConfig(
+                                mediaTarget === "song"
+                                  ? { ...config, song_visuals_separate: true, song_layer_color: e.target.value }
+                                  : { ...config, layer_color: e.target.value }
+                              )
+                            }
                             style={{ width: 16, height: 16, padding: 0, border: 0 }}
                           />
                           OVERLAY
@@ -2516,9 +2741,17 @@ export function OperatorPage() {
                             type="checkbox"
                             className="form-check-input"
                             id="shadedChk"
-                            checked={config.shaded_background}
+                            checked={
+                              mediaTarget === "song"
+                                ? Boolean(config.song_shaded_background)
+                                : config.shaded_background
+                            }
                             onChange={(e) =>
-                              saveConfig({ ...config, shaded_background: e.target.checked })
+                              saveConfig(
+                                mediaTarget === "song"
+                                  ? { ...config, song_visuals_separate: true, song_shaded_background: e.target.checked }
+                                  : { ...config, shaded_background: e.target.checked }
+                              )
                             }
                           />
                           <label className="form-check-label small" htmlFor="shadedChk">
@@ -2532,9 +2765,12 @@ export function OperatorPage() {
                   {/* Thumbnail Cards Grid (.bkgnd-card) */}
                   <div className="row g-2 pt-1">
                     {backgrounds.map((bg) => {
-                      const url = `/media/backgrounds/${encodeURIComponent(bg)}`;
+                      const url = resolveBackendUrl(`/media/backgrounds/${encodeURIComponent(bg)}`);
                       const kind = inferMediaKind(bg);
-                      const isSel = config.background_asset === bg;
+                      const isSel =
+                        mediaTarget === "song"
+                          ? config.song_background_asset === bg
+                          : config.background_asset === bg;
                       return (
                         <div className="col-6 col-sm-4 col-md-3" key={bg}>
                           <div className={`card bkgnd-card ${isSel ? "selected-card" : ""}`}>
@@ -2548,11 +2784,20 @@ export function OperatorPage() {
                                 alt={bg}
                                 className="graphicsthumbnail"
                                 onClick={() =>
-                                  saveConfig({
-                                    ...config,
-                                    background_asset: bg,
-                                    is_video_background: false,
-                                  })
+                                  saveConfig(
+                                    mediaTarget === "song"
+                                      ? {
+                                          ...config,
+                                          song_visuals_separate: true,
+                                          song_background_asset: bg,
+                                          song_is_video_background: false,
+                                        }
+                                      : {
+                                          ...config,
+                                          background_asset: bg,
+                                          is_video_background: false,
+                                        }
+                                  )
                                 }
                               />
                             )}
@@ -2560,13 +2805,26 @@ export function OperatorPage() {
                               <button
                                 type="button"
                                 className="card-icon-btn"
-                                title="Set Background"
+                                title={
+                                  mediaTarget === "song"
+                                    ? "Set Song Background"
+                                    : "Set Bible Background"
+                                }
                                 onClick={() =>
-                                  saveConfig({
-                                    ...config,
-                                    background_asset: bg,
-                                    is_video_background: kind === "video",
-                                  })
+                                  saveConfig(
+                                    mediaTarget === "song"
+                                      ? {
+                                          ...config,
+                                          song_visuals_separate: true,
+                                          song_background_asset: bg,
+                                          song_is_video_background: kind === "video",
+                                        }
+                                      : {
+                                          ...config,
+                                          background_asset: bg,
+                                          is_video_background: kind === "video",
+                                        }
+                                  )
                                 }
                               >
                                 <i className="bi-image" />
@@ -2679,6 +2937,164 @@ export function OperatorPage() {
                     </div>
                   </div>
 
+                  {/* ALL PRESENTERS MASTER ENABLE / DISABLE MATRIX */}
+                  <div id="op-presenters-matrix" className="gc-elevated p-2.5 mb-2 small">
+                    <div className="d-flex justify-content-between align-items-center mb-2">
+                      <span className="fw-semibold">Presenter Outputs (Enable / Disable)</span>
+                      <span className="text-body-secondary" style={{ fontSize: "0.72rem" }}>
+                        Main Projector deactivated on Songs by default
+                      </span>
+                    </div>
+                    <div className="table-responsive">
+                      <table className="table table-sm align-middle mb-0">
+                        <thead>
+                          <tr>
+                            <th scope="col">Presenter</th>
+                            <th scope="col" className="text-center">Active</th>
+                            <th scope="col" className="text-center">Bible Verses</th>
+                            <th scope="col" className="text-center">Song Lyrics</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <td className="fw-semibold">Main Presentation (/projector)</td>
+                            <td className="text-center">
+                              <input
+                                id="op-pres-main-enable"
+                                aria-label="Enable Main Presentation Screen"
+                                className="form-check-input"
+                                type="checkbox"
+                                checked={config.screens?.main_screen_enable ?? true}
+                                onChange={(e) =>
+                                  updateScreens({ main_screen_enable: e.target.checked })
+                                }
+                              />
+                            </td>
+                            <td className="text-center">
+                              <input
+                                id="op-pres-main-verse"
+                                aria-label="Show Bible Verses on Main Presentation Screen"
+                                className="form-check-input"
+                                type="checkbox"
+                                checked={config.screens?.main_verse_enable ?? true}
+                                onChange={(e) =>
+                                  updateScreens({ main_verse_enable: e.target.checked })
+                                }
+                              />
+                            </td>
+                            <td className="text-center">
+                              <input
+                                id="op-pres-main-song"
+                                aria-label="Show Song Lyrics on Main Presentation Screen"
+                                className="form-check-input"
+                                type="checkbox"
+                                checked={Boolean(config.screens?.main_song_enable)}
+                                onChange={(e) =>
+                                  updateScreens({ main_song_enable: e.target.checked })
+                                }
+                              />
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="fw-semibold">Stageview Monitor (/stageview)</td>
+                            <td className="text-center">
+                              <input
+                                id="op-pres-stage-enable"
+                                aria-label="Enable Stageview Monitor Output"
+                                className="form-check-input"
+                                type="checkbox"
+                                checked={config.screens?.stage_output_enable ?? true}
+                                onChange={(e) =>
+                                  updateScreens({ stage_output_enable: e.target.checked })
+                                }
+                              />
+                            </td>
+                            <td className="text-center">
+                              <input
+                                id="op-pres-stage-verse"
+                                aria-label="Show Bible Verses on Stageview"
+                                className="form-check-input"
+                                type="checkbox"
+                                checked={config.screens?.stage_verse_enable ?? true}
+                                onChange={(e) =>
+                                  updateScreens({ stage_verse_enable: e.target.checked })
+                                }
+                              />
+                            </td>
+                            <td className="text-center">
+                              <input
+                                id="op-pres-stage-song"
+                                aria-label="Show Song Lyrics on Stageview"
+                                className="form-check-input"
+                                type="checkbox"
+                                checked={config.screens?.stage_song_enable ?? true}
+                                onChange={(e) =>
+                                  updateScreens({ stage_song_enable: e.target.checked })
+                                }
+                              />
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="fw-semibold">OBS Overlay (/obs)</td>
+                            <td className="text-center">
+                              <input
+                                id="op-pres-obs-enable"
+                                aria-label="Enable OBS Overlay Output"
+                                className="form-check-input"
+                                type="checkbox"
+                                checked={config.obs.enabled !== false}
+                                onChange={(e) =>
+                                  saveObs({ ...config.obs, enabled: e.target.checked })
+                                }
+                              />
+                            </td>
+                            <td className="text-center">
+                              <input
+                                id="op-pres-obs-verse"
+                                aria-label="Show Bible Verses on OBS Overlay"
+                                className="form-check-input"
+                                type="checkbox"
+                                checked={config.obs.verse_enable !== false}
+                                onChange={(e) =>
+                                  saveObs({ ...config.obs, verse_enable: e.target.checked })
+                                }
+                              />
+                            </td>
+                            <td className="text-center">
+                              <input
+                                id="op-pres-obs-song"
+                                aria-label="Show Song Lyrics on OBS Overlay"
+                                className="form-check-input"
+                                type="checkbox"
+                                checked={config.obs.song_enable !== false}
+                                onChange={(e) =>
+                                  saveObs({ ...config.obs, song_enable: e.target.checked })
+                                }
+                              />
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="fw-semibold">AUX Display (/aux)</td>
+                            <td className="text-center">
+                              <input
+                                id="op-pres-aux-enable"
+                                aria-label="Enable AUX Presentation Output"
+                                className="form-check-input"
+                                type="checkbox"
+                                checked={config.screens?.aux_screen_enable ?? true}
+                                onChange={(e) =>
+                                  updateScreens({ aux_screen_enable: e.target.checked })
+                                }
+                              />
+                            </td>
+                            <td className="text-center text-body-secondary">&mdash;</td>
+                            <td className="text-center text-body-secondary">&mdash;</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
                   <div className="accordion">
                     {/* Main Presentation */}
                     <div className="accordion-item">
@@ -2694,60 +3110,97 @@ export function OperatorPage() {
                       {openAccordion === "main" && (
                         <div className="accordion-body">
                           <div className="row g-2 mb-3">
-                            <div className="col-md-5">
+                            <div className="col-md-4">
                               <label htmlFor="op-verse-theme-select" className="form-label small">Bible Verse Theme</label>
-                              <select
-                                id="op-verse-theme-select"
-                                className="form-select form-select-sm"
-                                value={config.active_verse_theme}
-                                onChange={(e) =>
-                                  saveConfig({
-                                    ...config,
-                                    active_verse_theme: Number(e.target.value),
-                                  })
-                                }
-                              >
-                                {themes.map((t, i) => (
-                                  <option key={i} value={i}>
-                                    {t.theme_name}
-                                  </option>
-                                ))}
-                              </select>
+                              <div className="input-group input-group-sm">
+                                <select
+                                  id="op-verse-theme-select"
+                                  className="form-select form-select-sm"
+                                  value={config.active_verse_theme}
+                                  onChange={(e) =>
+                                    saveConfig({
+                                      ...config,
+                                      active_verse_theme: Number(e.target.value),
+                                    })
+                                  }
+                                >
+                                  {themes.map((t, i) => (
+                                    <option key={i} value={i}>
+                                      {t.theme_name}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  aria-label="Edit Bible Verse Theme"
+                                  className="btn btn-outline-secondary"
+                                  onClick={() =>
+                                    setThemeBuilderCtx({
+                                      open: true,
+                                      themeIndex: config.active_verse_theme,
+                                      sampleKind: "dual_verse",
+                                    })
+                                  }
+                                >
+                                  Edit
+                                </button>
+                              </div>
                             </div>
                             <div className="col-md-5">
                               <label htmlFor="op-lyrics-theme-select" className="form-label small">Song Lyric Theme</label>
-                              <select
-                                id="op-lyrics-theme-select"
-                                className="form-select form-select-sm"
-                                value={config.active_lyrics_theme}
-                                onChange={(e) =>
-                                  saveConfig({
-                                    ...config,
-                                    active_lyrics_theme: Number(e.target.value),
-                                  })
-                                }
-                              >
-                                {themes.map((t, i) => (
-                                  <option key={i} value={i}>
-                                    {t.theme_name}
-                                  </option>
-                                ))}
-                              </select>
+                              <div className="input-group input-group-sm">
+                                <select
+                                  id="op-lyrics-theme-select"
+                                  className="form-select form-select-sm"
+                                  value={config.active_lyrics_theme}
+                                  onChange={(e) =>
+                                    saveConfig({
+                                      ...config,
+                                      active_lyrics_theme: Number(e.target.value),
+                                    })
+                                  }
+                                >
+                                  {themes.map((t, i) => (
+                                    <option key={i} value={i}>
+                                      {t.theme_name}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  id="op-open-song-theme-builder"
+                                  type="button"
+                                  aria-label="Edit Song Lyric Theme"
+                                  className="btn btn-outline-primary"
+                                  onClick={() =>
+                                    setThemeBuilderCtx({
+                                      open: true,
+                                      themeIndex: config.active_lyrics_theme,
+                                      sampleKind: "song",
+                                    })
+                                  }
+                                >
+                                  Edit Song
+                                </button>
+                              </div>
                             </div>
-                            <div className="col-md-2 d-flex align-items-end">
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm w-100"
-                                onClick={() =>
-                                  setThemeBuilderCtx({
-                                    open: true,
-                                    themeIndex: config.active_verse_theme,
-                                    sampleKind: "dual_verse",
-                                  })
-                                }
-                              >
-                                Theme Builder
-                              </button>
+                            <div className="col-md-3 d-flex align-items-end">
+                              <div className="form-check pb-1 mb-0">
+                                <input
+                                  id="op-screens-song-visuals-separate"
+                                  type="checkbox"
+                                  className="form-check-input"
+                                  checked={Boolean(config.song_visuals_separate)}
+                                  onChange={(e) =>
+                                    saveConfig({
+                                      ...config,
+                                      song_visuals_separate: e.target.checked,
+                                    })
+                                  }
+                                />
+                                <label htmlFor="op-screens-song-visuals-separate" className="form-check-label small">
+                                  Separate Song BG
+                                </label>
+                              </div>
                             </div>
                           </div>
 
@@ -2931,6 +3384,18 @@ export function OperatorPage() {
                                 />
                                 <label htmlFor="op-main-screen-enable" className="form-check-label">Enable Presentation Screen</label>
                               </div>
+                              <div className="form-check">
+                                <input
+                                  id="op-main-song-enable"
+                                  className="form-check-input"
+                                  type="checkbox"
+                                  checked={Boolean(config.screens?.main_song_enable)}
+                                  onChange={(e) =>
+                                    updateScreens({ main_song_enable: e.target.checked })
+                                  }
+                                />
+                                <label htmlFor="op-main-song-enable" className="form-check-label">Show Songs on Main Screen</label>
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -3012,7 +3477,7 @@ export function OperatorPage() {
                             value={alertDraft}
                             onChange={(e) => setAlertDraft(e.target.value)}
                           />
-                          <div className="d-flex gap-2">
+                          <div className="d-flex gap-2 mb-3">
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm"
@@ -3033,6 +3498,14 @@ export function OperatorPage() {
                               CLEAR MESSAGE
                             </button>
                           </div>
+
+                          <StageMonitorCustomizer
+                            config={config}
+                            snapshot={snapshot}
+                            themes={themes}
+                            fontsList={fontsList}
+                            onUpdateStageMonitor={updateStageMonitor}
+                          />
                         </div>
                       )}
                     </div>
@@ -3110,6 +3583,68 @@ export function OperatorPage() {
                                   {config.obs.test_overlay ? "STOP TEST" : "TEST OBS"}
                                 </button>
                               </div>
+                              <div className="row g-2">
+                                <div className="col-md-6">
+                                  <div className="input-group input-group-sm">
+                                    <span className="input-group-text">Verse Only URL</span>
+                                    <input
+                                      id="op-obs-verse-url"
+                                      aria-label="OBS Bible Verse Only URL"
+                                      className="form-control font-monospace"
+                                      value={
+                                        remoteInfo.obs_verse_url ||
+                                        `http://127.0.0.1:${remoteInfo.port}/obs?only=verse`
+                                      }
+                                      readOnly
+                                    />
+                                    <button
+                                      id="op-obs-copy-verse-url"
+                                      aria-label="Copy Verse Only OBS URL"
+                                      className="btn btn-outline-secondary"
+                                      type="button"
+                                      onClick={() => {
+                                        const u =
+                                          remoteInfo.obs_verse_url ||
+                                          `http://127.0.0.1:${remoteInfo.port}/obs?only=verse`;
+                                        navigator.clipboard?.writeText(u);
+                                        notify("Copied Verse-only OBS URL");
+                                      }}
+                                    >
+                                      COPY
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className="col-md-6">
+                                  <div className="input-group input-group-sm">
+                                    <span className="input-group-text">Song Only URL</span>
+                                    <input
+                                      id="op-obs-song-url"
+                                      aria-label="OBS Song Lyrics Only URL"
+                                      className="form-control font-monospace"
+                                      value={
+                                        remoteInfo.obs_song_url ||
+                                        `http://127.0.0.1:${remoteInfo.port}/obs?only=song`
+                                      }
+                                      readOnly
+                                    />
+                                    <button
+                                      id="op-obs-copy-song-url"
+                                      aria-label="Copy Song Only OBS URL"
+                                      className="btn btn-outline-secondary"
+                                      type="button"
+                                      onClick={() => {
+                                        const u =
+                                          remoteInfo.obs_song_url ||
+                                          `http://127.0.0.1:${remoteInfo.port}/obs?only=song`;
+                                        navigator.clipboard?.writeText(u);
+                                        notify("Copied Song-only OBS URL");
+                                      }}
+                                    >
+                                      COPY
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
                               <div className="input-group input-group-sm">
                                 <span className="input-group-text">OBS URL (2nd PC LAN)</span>
                                 <input
@@ -3135,20 +3670,64 @@ export function OperatorPage() {
                             </div>
                           )}
 
+                          <div className="gc-elevated p-2 mb-2 d-flex flex-wrap align-items-center justify-content-between gap-2">
+                            <div className="d-flex align-items-center gap-2">
+                              <span className="fw-semibold">Editing OBS Setup:</span>
+                              <div className="btn-group btn-group-sm" role="group" aria-label="OBS Setup Target">
+                                <button
+                                  id="op-obs-profile-verse"
+                                  type="button"
+                                  aria-pressed={obsTarget === "verse"}
+                                  className={`btn ${obsTarget === "verse" ? "btn-primary" : "btn-outline-secondary"}`}
+                                  onClick={() => setObsTarget("verse")}
+                                >
+                                  Bible Verses
+                                </button>
+                                <button
+                                  id="op-obs-profile-song"
+                                  type="button"
+                                  aria-pressed={obsTarget === "song"}
+                                  className={`btn ${obsTarget === "song" ? "btn-primary" : "btn-outline-secondary"}`}
+                                  onClick={() => setObsTarget("song")}
+                                >
+                                  Song Lyrics
+                                </button>
+                              </div>
+                            </div>
+                            <div className="form-check mb-0">
+                              <input
+                                id="op-obs-song-separate"
+                                className="form-check-input"
+                                type="checkbox"
+                                checked={config.obs.song_separate !== false}
+                                onChange={(e) =>
+                                  saveObs({ ...config.obs, song_separate: e.target.checked })
+                                }
+                              />
+                              <label htmlFor="op-obs-song-separate" className="form-check-label">
+                                Separate Song OBS Style
+                              </label>
+                            </div>
+                          </div>
+
                           <div className="row g-2 mb-2">
                             <div className="col-md-4">
                               <label htmlFor="op-obs-preset-select" className="form-label mb-1">
-                                Overlay Preset
+                                {obsTarget === "song" ? "Song Overlay Preset" : "Verse Overlay Preset"}
                               </label>
                               <select
                                 id="op-obs-preset-select"
                                 aria-label="OBS Overlay Preset"
                                 className="form-select form-select-sm"
-                                value={normalizeObsStyle(config.obs.style).preset_id}
+                                value={normalizeObsStyle(
+                                  obsTarget === "song"
+                                    ? (config.obs.song_style ?? DEFAULT_SONG_OBS_STYLE)
+                                    : config.obs.style
+                                ).preset_id}
                                 onChange={(e) => {
                                   const matched = findObsPreset(e.target.value, config.obs.custom_presets);
                                   if (matched) {
-                                    saveObs(applyObsPreset(config.obs, matched));
+                                    saveObs(applyObsPresetToProfile(config.obs, matched, obsTarget));
                                   }
                                 }}
                               >
@@ -3185,14 +3764,25 @@ export function OperatorPage() {
                               </select>
                             </div>
                             <div className="col-md-4">
-                              <label htmlFor="op-obs-position" className="form-label mb-1">Overlay Position</label>
+                              <label htmlFor="op-obs-position" className="form-label mb-1">
+                                {obsTarget === "song" ? "Song Overlay Position" : "Verse Overlay Position"}
+                              </label>
                               <select
                                 id="op-obs-position"
                                 className="form-select form-select-sm"
-                                value={config.obs.position}
-                                onChange={(e) =>
-                                  saveObs({ ...config.obs, position: e.target.value as ObsPosition })
+                                value={
+                                  obsTarget === "song"
+                                    ? (config.obs.song_position ?? config.obs.position)
+                                    : config.obs.position
                                 }
+                                onChange={(e) => {
+                                  const pos = e.target.value as ObsPosition;
+                                  saveObs(
+                                    obsTarget === "song"
+                                      ? { ...config.obs, song_separate: true, song_position: pos }
+                                      : { ...config.obs, position: pos }
+                                  );
+                                }}
                               >
                                 {OBS_POSITIONS.map((pos) => (
                                   <option key={pos} value={pos}>
@@ -3201,20 +3791,57 @@ export function OperatorPage() {
                                 ))}
                               </select>
                             </div>
-                            <div className="col-12 pt-1">
+                            <div className="col-md-6 pt-1 d-flex align-items-center">
                               <div className="form-check">
                                 <input
                                   id="op-obs-show-secondary"
                                   className="form-check-input"
                                   type="checkbox"
-                                  checked={config.obs.show_secondary}
+                                  checked={
+                                    obsTarget === "song"
+                                      ? (config.obs.song_show_secondary ?? false)
+                                      : config.obs.show_secondary
+                                  }
                                   onChange={(e) =>
-                                    saveObs({ ...config.obs, show_secondary: e.target.checked })
+                                    saveObs(
+                                      obsTarget === "song"
+                                        ? {
+                                            ...config.obs,
+                                            song_separate: true,
+                                            song_show_secondary: e.target.checked,
+                                          }
+                                        : { ...config.obs, show_secondary: e.target.checked }
+                                    )
                                   }
                                 />
-                                <label htmlFor="op-obs-show-secondary" className="form-check-label">Show Secondary Language</label>
+                                <label htmlFor="op-obs-show-secondary" className="form-check-label">
+                                  Show Secondary Language ({obsTarget === "song" ? "Song" : "Verse"})
+                                </label>
                               </div>
                             </div>
+                            {obsTarget === "song" && (
+                              <div className="col-md-6">
+                                <label htmlFor="op-obs-song-max-lines" className="form-label mb-1">
+                                  OBS Song Line Limit
+                                </label>
+                                <select
+                                  id="op-obs-song-max-lines"
+                                  aria-label="OBS Song Line Limit"
+                                  className="form-select form-select-sm"
+                                  value={config.obs.song_max_lines ?? 2}
+                                  onChange={(e) =>
+                                    saveObs({
+                                      ...config.obs,
+                                      song_max_lines: Number(e.target.value),
+                                    })
+                                  }
+                                >
+                                  <option value={2}>2 Lines (Recommended)</option>
+                                  <option value={1}>1 Line</option>
+                                  <option value={0}>Full Stanza (Unsplit)</option>
+                                </select>
+                              </div>
+                            )}
                           </div>
 
                           <div className="border-top pt-2 mt-2">
@@ -3390,6 +4017,19 @@ export function OperatorPage() {
                     >
                       <i className="bi-window-stack" />
                     </button>
+                    <button
+                      id="op-monitor-customize-btn"
+                      type="button"
+                      className="btn btn-secondary btn-sm py-0 px-1.5"
+                      title="Customize Monitor View / Stageview"
+                      aria-label="Customize Monitor View"
+                      onClick={() => {
+                        setRightTab("screens");
+                        setOpenAccordion("stage");
+                      }}
+                    >
+                      <i className="bi-sliders" />
+                    </button>
                   </div>
                 </div>
 
@@ -3401,6 +4041,33 @@ export function OperatorPage() {
                         {targetMonitorLabel}
                       </span>
                     </div>
+                    {snapshot?.presentation.is_live &&
+                      !snapshot.presentation.theme_only &&
+                      (snapshot.presentation.mode.type === "verse" ||
+                        snapshot.presentation.mode.type === "lyrics") &&
+                      !isMainProjectorActive(snapshot) && (
+                        <div
+                          id="op-main-muted-notice"
+                          className="d-flex align-items-center justify-content-between gap-2 px-2 py-1 mb-1.5 rounded border border-warning/40 bg-warning/10 text-warning"
+                          style={{ fontSize: "0.68rem" }}
+                        >
+                          <span className="fw-semibold text-truncate">
+                            Main OFF · Stage &amp; OBS Live
+                          </span>
+                          {snapshot.presentation.mode.type === "lyrics" &&
+                            (config?.screens?.main_screen_enable ?? true) && (
+                              <button
+                                id="op-send-song-main-btn"
+                                type="button"
+                                className="btn btn-outline-warning btn-sm py-0 px-1.5 flex-shrink-0"
+                                style={{ fontSize: "0.64rem" }}
+                                onClick={() => updateScreens({ main_song_enable: true })}
+                              >
+                                Show on Main
+                              </button>
+                            )}
+                        </div>
+                      )}
                     <div className="border rounded overflow-hidden bg-black shadow-sm">
                       {snapshot ? (
                         <ResponsiveSlideCanvas
@@ -3450,6 +4117,116 @@ export function OperatorPage() {
                         <i className="bi-x-lg" />
                       </button>
                     </div>
+                    {snapshot?.presentation.mode.type === "lyrics" && (
+                      <ObsSubPagerBar
+                        id="op-obs-sub-pager"
+                        subCount={snapshot.presentation.mode.obs_sub_count ?? 1}
+                        subIndex={snapshot.presentation.mode.obs_sub_index ?? 0}
+                        linesPer={Math.max(1, config?.obs.song_max_lines ?? 2)}
+                        onSelectSub={(subIdx) =>
+                          sendCommand({ action: "select_song_sub_slide", sub_index: subIdx })
+                        }
+                        onPrevStanza={() => sendCommand({ action: "prev_stanza" })}
+                        onNextStanza={() => sendCommand({ action: "next_stanza" })}
+                      />
+                    )}
+                    {config && (
+                      <div id="op-quick-presenters" className="d-flex flex-wrap gap-1 mt-1.5">
+                        <button
+                          id="op-qt-main"
+                          type="button"
+                          aria-pressed={config.screens?.main_screen_enable ?? true}
+                          className={`btn btn-sm py-0 px-1.5 flex-grow-1 ${
+                            (config.screens?.main_screen_enable ?? true)
+                              ? "btn-outline-success"
+                              : "btn-outline-secondary"
+                          }`}
+                          style={{ fontSize: "0.68rem" }}
+                          title="Enable or Disable Main Presentation Screen (/projector)"
+                          onClick={() =>
+                            updateScreens({
+                              main_screen_enable: !(config.screens?.main_screen_enable ?? true),
+                            })
+                          }
+                        >
+                          Main {(config.screens?.main_screen_enable ?? true) ? "ON" : "OFF"}
+                        </button>
+                        <button
+                          id="op-qt-main-song"
+                          type="button"
+                          aria-pressed={Boolean(config.screens?.main_song_enable)}
+                          className={`btn btn-sm py-0 px-1.5 flex-grow-1 ${
+                            config.screens?.main_song_enable
+                              ? "btn-outline-info"
+                              : "btn-outline-secondary"
+                          }`}
+                          style={{ fontSize: "0.68rem" }}
+                          title="Enable or Disable Song Lyrics on Main Presentation Screen (OFF by default)"
+                          onClick={() =>
+                            updateScreens({
+                              main_song_enable: !Boolean(config.screens?.main_song_enable),
+                            })
+                          }
+                        >
+                          Song→Main {config.screens?.main_song_enable ? "ON" : "OFF"}
+                        </button>
+                        <button
+                          id="op-qt-stage"
+                          type="button"
+                          aria-pressed={config.screens?.stage_output_enable ?? true}
+                          className={`btn btn-sm py-0 px-1.5 flex-grow-1 ${
+                            (config.screens?.stage_output_enable ?? true)
+                              ? "btn-outline-success"
+                              : "btn-outline-secondary"
+                          }`}
+                          style={{ fontSize: "0.68rem" }}
+                          title="Enable or Disable Stageview Monitor (/stageview)"
+                          onClick={() =>
+                            updateScreens({
+                              stage_output_enable: !(config.screens?.stage_output_enable ?? true),
+                            })
+                          }
+                        >
+                          Stage {(config.screens?.stage_output_enable ?? true) ? "ON" : "OFF"}
+                        </button>
+                        <button
+                          id="op-qt-obs"
+                          type="button"
+                          aria-pressed={config.obs.enabled !== false}
+                          className={`btn btn-sm py-0 px-1.5 flex-grow-1 ${
+                            config.obs.enabled !== false
+                              ? "btn-outline-success"
+                              : "btn-outline-secondary"
+                          }`}
+                          style={{ fontSize: "0.68rem" }}
+                          title="Enable or Disable OBS Overlay (/obs)"
+                          onClick={() =>
+                            saveObs({ ...config.obs, enabled: !(config.obs.enabled !== false) })
+                          }
+                        >
+                          OBS {config.obs.enabled !== false ? "ON" : "OFF"}
+                        </button>
+                        <button
+                          id="op-qt-aux"
+                          type="button"
+                          aria-pressed={config.screens?.aux_screen_enable ?? true}
+                          className={`btn btn-sm py-0 px-1.5 flex-grow-1 ${
+                            (config.screens?.aux_screen_enable ?? true)
+                              ? "btn-outline-success"
+                              : "btn-outline-secondary"
+                          }`}
+                          style={{ fontSize: "0.68rem" }}
+                          title="Enable or Disable AUX Presentation Screen (/aux)"
+                          onClick={() =>
+                            updateScreens({
+                              aux_screen_enable: !(config.screens?.aux_screen_enable ?? true),
+                            })
+                          }
+                        >
+                          AUX {(config.screens?.aux_screen_enable ?? true) ? "ON" : "OFF"}
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* UP NEXT CONFIDENCE READOUT */}
@@ -3807,21 +4584,27 @@ export function OperatorPage() {
           presentation={snapshot?.presentation ?? null}
           fonts={fontsList}
           obsUrl={
-            remoteInfo?.obs_local_url ||
-            (remoteInfo ? `http://127.0.0.1:${remoteInfo.port}/obs` : `${window.location.origin}/obs`)
+            backendUrl
+              ? remoteInfo?.obs_url || `${backendUrl}/obs`
+              : remoteInfo?.obs_local_url ||
+                (remoteInfo ? `http://127.0.0.1:${remoteInfo.port}/obs` : `${window.location.origin}/obs`)
           }
           lanObsUrl={remoteInfo?.obs_url}
           sampleSong={
             activeSong
-              ? {
-                  title: activeSong.name,
-                  primary: activeSlides[0]?.primary || decodeVvMarkupToText(activeSong.lyrics),
-                  secondary: activeSlides[0]?.secondary ?? null,
-                  primary_font: activeSong.font,
-                  secondary_font: activeSong.font2 || null,
-                  copyright: activeSong.copy || undefined,
-                  stanza_label: activeSlides[0]?.stanza_label ?? null,
-                }
+              ? (() => {
+                  const previewSlide =
+                    activeSlides.find((s) => !s.is_title_slide) ?? activeSlides[0];
+                  return {
+                    title: activeSong.name,
+                    primary: previewSlide?.primary || decodeVvMarkupToText(activeSong.lyrics),
+                    secondary: previewSlide?.secondary ?? null,
+                    primary_font: activeSong.font,
+                    secondary_font: activeSong.font2 || null,
+                    copyright: activeSong.copy || undefined,
+                    stanza_label: previewSlide?.stanza_label ?? null,
+                  };
+                })()
               : null
           }
           onSaveObs={saveObs}
@@ -3836,19 +4619,29 @@ export function OperatorPage() {
           fonts={fontsList}
           backgrounds={backgrounds}
           backgroundUrl={
-            config?.background_asset ? `/media/backgrounds/${config.background_asset}` : undefined
+            themeBuilderCtx.sampleKind === "song" && config?.song_visuals_separate
+              ? config.song_background_asset
+                ? resolveBackendUrl(`/media/backgrounds/${config.song_background_asset}`)
+                : undefined
+              : config?.background_asset
+                ? resolveBackendUrl(`/media/backgrounds/${config.background_asset}`)
+                : undefined
           }
           initialThemeIndex={themeBuilderCtx.themeIndex}
           initialSampleKind={themeBuilderCtx.sampleKind}
           sampleSong={
             activeSong
-              ? {
-                  title: activeSong.name,
-                  primary: activeSlides[0]?.primary || decodeVvMarkupToText(activeSong.lyrics),
-                  secondary: activeSlides[0]?.secondary ?? null,
-                  primary_font: activeSong.font,
-                  secondary_font: activeSong.font2 || null,
-                }
+              ? (() => {
+                  const previewSlide =
+                    activeSlides.find((s) => !s.is_title_slide) ?? activeSlides[0];
+                  return {
+                    title: activeSong.name,
+                    primary: previewSlide?.primary || decodeVvMarkupToText(activeSong.lyrics),
+                    secondary: previewSlide?.secondary ?? null,
+                    primary_font: activeSong.font,
+                    secondary_font: activeSong.font2 || null,
+                  };
+                })()
               : null
           }
           onSaveThemes={saveThemesAndKeep}
@@ -3902,6 +4695,17 @@ export function OperatorPage() {
           items={relatedModal.items}
           onSelectVerse={(b, c, v) => presentVerse(b, c, v)}
           onClose={() => setRelatedModal({ open: false, title: "", items: [] })}
+        />
+      )}
+
+      {showBackendModal && (
+        <BackendConnectModal
+          currentBackendUrl={backendUrl}
+          connected={connected}
+          onSwitched={(nextUrl) =>
+            notify(nextUrl ? `Switched backend to ${formatBackendLabel(nextUrl)}` : "Switched to Local PC backend")
+          }
+          onClose={() => setShowBackendModal(false)}
         />
       )}
 

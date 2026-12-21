@@ -829,7 +829,7 @@ pub fn build_safe_fts_query(raw: &str, match_any: bool) -> Option<String> {
         .split_whitespace()
         .map(|w| {
             w.chars()
-                .filter(|c| c.is_alphanumeric())
+                .filter(|&c| vv_core::is_indic_or_alnum(c))
                 .collect::<String>()
         })
         .filter(|w| w.chars().count() >= 2)
@@ -859,16 +859,12 @@ const RECOGNITION_STOP_WORDS: &[&str] = &[
     "you", "your",
 ];
 
-fn is_indic_or_alnum(c: char) -> bool {
-    c.is_alphanumeric() || ('\u{0900}'..='\u{0D7F}').contains(&c)
-}
-
 fn extract_recognition_tokens(raw: &str, filter_stopwords: bool) -> Vec<String> {
     let all: Vec<String> = raw
         .split_whitespace()
         .map(|w| {
             w.chars()
-                .filter(|&c| is_indic_or_alnum(c))
+                .filter(|&c| vv_core::is_indic_or_alnum(c))
                 .collect::<String>()
                 .to_lowercase()
         })
@@ -913,7 +909,7 @@ fn extract_explicit_song_number(raw: &str) -> Option<String> {
     let tokens: Vec<String> = trimmed
         .split_whitespace()
         .map(|t| {
-            t.trim_matches(|c: char| !c.is_alphanumeric() && c != '#')
+            t.trim_matches(|c: char| !vv_core::is_indic_or_alnum(c) && c != '#')
                 .to_lowercase()
         })
         .filter(|t| !t.is_empty())
@@ -1053,6 +1049,21 @@ mod tests {
         // Injection payload must return cleanly with zero SQL error
         let inj = db.search_bible(vid, "' OR 1=1 --", None, false, 10).unwrap();
         assert!(inj.is_empty());
+
+        // Tamil search must preserve combining vowel marks and pulli
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO bible_verses(version_id, book, chapter, verse, word) VALUES (?1, 43, 3, 17, ?2)",
+                params![vid, "தேவன் தம்முடைய ஒரேபேறான குமாரனை அன்புகூர்ந்தார்"],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let tamil_q = build_safe_fts_query("தேவன் அன்புகூர்ந்தார்", false).unwrap();
+        assert!(tamil_q.contains("தேவன்") && tamil_q.contains("அன்புகூர்ந்தார்"));
+        let tamil_hits = db.search_bible(vid, "தேவன் அன்புகூர்ந்தார்", None, false, 10).unwrap();
+        assert_eq!(tamil_hits.len(), 1);
+        assert_eq!(tamil_hits[0].verse, 17);
     }
 
     fn make_test_song(

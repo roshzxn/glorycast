@@ -1,23 +1,28 @@
 import { useEffect, useRef } from "react";
+import { resolveBackendUrl } from "../lib/backend";
+import { isAuxDisplayActive } from "../lib/presenters";
 import { useLiveSocket } from "../lib/ws";
 
 export function AuxPage() {
   const { snapshot } = useLiveSocket("aux");
   const videoRef = useRef<HTMLVideoElement>(null);
   const aux = snapshot?.aux;
+  const auxAllowed = snapshot ? isAuxDisplayActive(snapshot) : true;
 
   useEffect(() => {
     const vid = videoRef.current;
     if (!vid || !aux) return;
-    vid.muted = aux.muted;
-    if (aux.paused) {
+    vid.muted = aux.muted || !auxAllowed;
+    if (aux.paused || !auxAllowed) {
       vid.pause();
     } else {
       vid.play().catch(() => {});
     }
-  }, [aux?.paused, aux?.muted, aux?.asset_url, aux?.revision]);
+  }, [aux?.paused, aux?.muted, aux?.asset_url, aux?.revision, auxAllowed]);
 
-  if (!aux || !aux.is_live || !aux.asset_url) {
+  const assetUrl = aux?.asset_url ? resolveBackendUrl(aux.asset_url) : "";
+
+  if (!aux || !auxAllowed || !aux.is_live || !assetUrl) {
     return (
       <div className="w-screen h-screen bg-black flex items-center justify-center text-slate-800 text-xs uppercase tracking-widest">
         AUX Output Ready
@@ -30,8 +35,8 @@ export function AuxPage() {
       {aux.kind === "video" ? (
         <video
           ref={videoRef}
-          key={aux.asset_url}
-          src={aux.asset_url}
+          key={assetUrl}
+          src={assetUrl}
           autoPlay={!aux.paused}
           loop
           muted={aux.muted}
@@ -40,12 +45,12 @@ export function AuxPage() {
         />
       ) : aux.kind === "audio" ? (
         <div className="text-center space-y-4">
-          <audio key={aux.asset_url} src={aux.asset_url} autoPlay controls={!aux.paused} />
+          <audio key={assetUrl} src={assetUrl} autoPlay controls={!aux.paused} />
           <div className="text-xl text-slate-300 font-medium">{aux.caption || "Audio Playback"}</div>
         </div>
       ) : (
         <img
-          src={aux.asset_url}
+          src={assetUrl}
           alt={aux.caption || "AUX Media"}
           className="w-full h-full"
           style={{ objectFit: aux.fit_contain ? "contain" : "cover" }}

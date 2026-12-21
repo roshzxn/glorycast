@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ChangeEvent } from "react";
-import { apiGet, apiJson } from "../lib/api";
+import { apiFetch, apiGet, apiJson } from "../lib/api";
+import { useBackendUrl } from "../lib/backend";
 import { BIBLE_BOOKS } from "../lib/books";
 import type {
   AppConfig,
@@ -210,8 +211,10 @@ export function BibleManageVersionModal({
     if (sel) setFontInput(sel.selected_font);
   }, [sel?.id]);
 
+  const backendUrl = useBackendUrl();
+
   useEffect(() => {
-    fetch("/fonts.css")
+    apiFetch("/fonts.css")
       .then((r) => r.text())
       .then((css) => {
         const names = Array.from(css.matchAll(/font-family:\s*"([^"]+)"/g)).map((m) => m[1]);
@@ -221,7 +224,7 @@ export function BibleManageVersionModal({
         setInstalledFonts(unique);
       })
       .catch(() => {});
-  }, []);
+  }, [backendUrl]);
 
   async function loadCatalog(force = false) {
     if (loadingCatalog || (catalog && !force)) return;
@@ -301,7 +304,7 @@ export function BibleManageVersionModal({
     try {
       const buf = await file.arrayBuffer();
       const params = new URLSearchParams({ filename: file.name });
-      const res = await fetch(`/api/bibles/import-upload?${params.toString()}`, {
+      const res = await apiFetch(`/api/bibles/import-upload?${params.toString()}`, {
         method: "POST",
         headers: { "content-type": "application/octet-stream" },
         body: buf,

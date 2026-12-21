@@ -1,9 +1,14 @@
 use serde::{Deserialize, Serialize};
 
-use crate::models::{MediaKind, ObsSettings, ThemePreset};
+use crate::models::{
+    MediaKind, ObsSettings, ScheduleItem, ScreenSettings, StageMonitorSettings, ThemePreset,
+};
 
 fn d_true_proto() -> bool {
     true
+}
+fn d_one_proto() -> usize {
+    1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,6 +55,14 @@ pub enum PresentationMode {
         is_title_slide: bool,
         #[serde(default = "d_true_proto")]
         show_copyright_footer: bool,
+        #[serde(default)]
+        obs_primary: String,
+        #[serde(default)]
+        obs_secondary: Option<String>,
+        #[serde(default)]
+        obs_sub_index: usize,
+        #[serde(default = "d_one_proto")]
+        obs_sub_count: usize,
     },
     Media {
         kind: MediaKind,
@@ -141,18 +154,22 @@ pub struct StageState {
     pub live_chord_key: Option<String>,
     pub live_chord_text: Option<String>,
     pub transpose_steps: i8,
+    #[serde(default)]
+    pub settings: StageMonitorSettings,
 }
 
 impl Default for StageState {
     fn default() -> Self {
+        let settings = StageMonitorSettings::default();
         Self {
             alert_message: String::new(),
-            show_time: true,
-            green_screen: false,
+            show_time: settings.show_time,
+            green_screen: settings.green_screen,
             live_chord_title: None,
             live_chord_key: None,
             live_chord_text: None,
             transpose_steps: 0,
+            settings,
         }
     }
 }
@@ -229,6 +246,8 @@ pub struct LiveSnapshot {
     pub stage: StageState,
     pub obs: ObsSettings,
     pub voice: VoiceStatus,
+    #[serde(default)]
+    pub screens: ScreenSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,11 +261,14 @@ pub enum WsClientCommand {
     ClosePresentation,
     PresentVerse { book: u8, chapter: u16, verse: u16 },
     PresentSongSlide { song_id: i64, slide_idx: usize },
+    SelectSongSubSlide { sub_index: usize },
+    NextStanza,
+    PrevStanza,
     AuxMedia { asset_url: Option<String>, kind: Option<MediaKind>, fit_contain: bool, caption: Option<String> },
     AuxControl { command: AuxControlCmd },
     CloseAux,
     UpdateStage { alert_message: Option<String>, show_time: Option<bool>, green_screen: Option<bool> },
-    UpdateObs { obs: ObsSettings },
+    UpdateObs { obs: Box<ObsSettings> },
     AcceptVoiceCandidate { candidate_id: String },
     DismissVoiceCandidate { candidate_id: String },
     IngestTranscript { text: String },
@@ -264,7 +286,8 @@ pub enum AuxControlCmd {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum WsServerEvent {
-    Snapshot(LiveSnapshot),
+    Snapshot(Box<LiveSnapshot>),
+    ScheduleUpdated { schedule: Vec<ScheduleItem> },
     VoiceLevel { rms: f32 },
     Error { message: String },
 }
@@ -318,11 +341,19 @@ mod tests {
                 stanza_label,
                 is_title_slide,
                 show_copyright_footer,
+                obs_primary,
+                obs_secondary,
+                obs_sub_index,
+                obs_sub_count,
                 ..
             } => {
                 assert!(stanza_label.is_none());
                 assert!(!is_title_slide);
                 assert!(show_copyright_footer);
+                assert!(obs_primary.is_empty());
+                assert!(obs_secondary.is_none());
+                assert_eq!(obs_sub_index, 0);
+                assert_eq!(obs_sub_count, 1);
             }
             other => panic!("Expected lyrics mode, got {other:?}"),
         }

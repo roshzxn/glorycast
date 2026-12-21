@@ -103,10 +103,16 @@ const SPLIT_LINE_OPTIONS = [
   { value: 4, label: "4 Lines" },
 ];
 
+function isVideoAsset(name: string): boolean {
+  const low = name.toLowerCase();
+  return low.endsWith(".mp4") || low.endsWith(".webm") || low.endsWith(".mov");
+}
+
 export function LyricsCustomizerPanel({
   config,
   themes,
   fonts,
+  backgrounds = [],
   expanded,
   onToggleExpanded,
   onSaveConfig,
@@ -116,6 +122,7 @@ export function LyricsCustomizerPanel({
   config: AppConfig;
   themes: ThemePreset[];
   fonts: string[];
+  backgrounds?: string[];
   expanded: boolean;
   onToggleExpanded: () => void;
   onSaveConfig: (next: AppConfig | ((prev: AppConfig) => AppConfig)) => Promise<unknown>;
@@ -216,6 +223,42 @@ export function LyricsCustomizerPanel({
                 </option>
               ))}
             </select>
+          </div>
+
+          <div
+            className="form-check form-switch mb-0 ms-1"
+            title="Deactivated by default so Song Lyrics go to Stage Monitor & OBS without showing on Main Projector"
+          >
+            <input
+              id="lp-chk-main-song"
+              type="checkbox"
+              className="form-check-input"
+              checked={Boolean(config.screens?.main_song_enable)}
+              onChange={(e) =>
+                updateConfig({
+                  screens: {
+                    main_screen_enable: config.screens?.main_screen_enable ?? true,
+                    main_verse_enable: config.screens?.main_verse_enable ?? true,
+                    main_song_enable: e.target.checked,
+                    main_monitor_index: config.screens?.main_monitor_index ?? null,
+                    main_fullscreen: config.screens?.main_fullscreen ?? null,
+                    stage_screen_enable: config.screens?.stage_screen_enable ?? false,
+                    stage_output_enable: config.screens?.stage_output_enable ?? true,
+                    stage_verse_enable: config.screens?.stage_verse_enable ?? true,
+                    stage_song_enable: config.screens?.stage_song_enable ?? true,
+                    stage_monitor_index: config.screens?.stage_monitor_index ?? null,
+                    stage_fullscreen: config.screens?.stage_fullscreen ?? false,
+                    aux_screen_enable: config.screens?.aux_screen_enable ?? true,
+                    aux_monitor_index: config.screens?.aux_monitor_index ?? null,
+                    aux_fullscreen: config.screens?.aux_fullscreen ?? false,
+                    auto_open_on_present: config.screens?.auto_open_on_present ?? true,
+                  },
+                })
+              }
+            />
+            <label htmlFor="lp-chk-main-song" className="form-check-label small mb-0">
+              Main Screen ({config.screens?.main_song_enable ? "ON" : "OFF"})
+            </label>
           </div>
         </div>
 
@@ -597,6 +640,142 @@ export function LyricsCustomizerPanel({
                 <label htmlFor="lp-chk-copyright" className="form-check-label">
                   Copyright Footer
                 </label>
+              </div>
+            </div>
+          </div>
+
+          {/* Dedicated Song Presentation Background & Colors (Separate from Bible Verses) */}
+          <div id="lp-song-visuals-box" className="border-top pt-2 mt-1">
+            <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+              <div className="form-check mb-0">
+                <input
+                  id="lp-chk-song-separate"
+                  type="checkbox"
+                  className="form-check-input"
+                  checked={Boolean(config.song_visuals_separate)}
+                  onChange={(e) =>
+                    updateConfig({ song_visuals_separate: e.target.checked })
+                  }
+                />
+                <label htmlFor="lp-chk-song-separate" className="form-check-label fw-semibold">
+                  Separate Song Background &amp; Visuals (Independent from Bible)
+                </label>
+              </div>
+              <button
+                id="lp-sync-song-from-bible"
+                type="button"
+                className="btn btn-outline-secondary btn-sm py-0 px-2"
+                onClick={() =>
+                  updateConfig({
+                    song_visuals_separate: true,
+                    song_background_asset: config.background_asset,
+                    song_is_video_background: config.is_video_background,
+                    song_shaded_background: config.shaded_background,
+                    song_layer_color: config.layer_color,
+                    song_text1_color: config.text1_color,
+                    song_text2_color: config.text2_color,
+                  })
+                }
+              >
+                Copy from Bible Setup
+              </button>
+            </div>
+
+            <div className="row g-2 align-items-end">
+              <div className="col-12 col-md-5">
+                <label htmlFor="lp-song-bg-select" className="form-label mb-1" style={{ fontSize: "0.72rem" }}>
+                  Song Projector Background
+                </label>
+                <select
+                  id="lp-song-bg-select"
+                  className="form-select form-select-sm"
+                  value={config.song_background_asset ?? ""}
+                  onChange={(e) => {
+                    const bg = e.target.value;
+                    updateConfig({
+                      song_visuals_separate: true,
+                      song_background_asset: bg ? bg : null,
+                      song_is_video_background: bg ? isVideoAsset(bg) : false,
+                    });
+                  }}
+                >
+                  <option value="">None (Solid / Theme Gradient Only)</option>
+                  {backgrounds.map((bg) => (
+                    <option key={bg} value={bg}>
+                      {isVideoAsset(bg) ? `[Video] ${bg}` : bg}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="col-4 col-md-2">
+                <label htmlFor="lp-song-text1-color" className="form-label mb-1" style={{ fontSize: "0.72rem" }}>
+                  Song Text 1
+                </label>
+                <input
+                  id="lp-song-text1-color"
+                  type="color"
+                  className="form-control form-control-color form-control-sm w-100"
+                  value={config.song_text1_color || config.text1_color || "#ffffff"}
+                  onChange={(e) =>
+                    updateConfig({
+                      song_visuals_separate: true,
+                      song_text1_color: e.target.value,
+                    })
+                  }
+                />
+              </div>
+              <div className="col-4 col-md-2">
+                <label htmlFor="lp-song-text2-color" className="form-label mb-1" style={{ fontSize: "0.72rem" }}>
+                  Song Text 2
+                </label>
+                <input
+                  id="lp-song-text2-color"
+                  type="color"
+                  className="form-control form-control-color form-control-sm w-100"
+                  value={config.song_text2_color || config.text2_color || "#ffffff"}
+                  onChange={(e) =>
+                    updateConfig({
+                      song_visuals_separate: true,
+                      song_text2_color: e.target.value,
+                    })
+                  }
+                />
+              </div>
+              <div className="col-4 col-md-1">
+                <label htmlFor="lp-song-layer-color" className="form-label mb-1" style={{ fontSize: "0.72rem" }}>
+                  Tint
+                </label>
+                <input
+                  id="lp-song-layer-color"
+                  type="color"
+                  className="form-control form-control-color form-control-sm w-100"
+                  value={config.song_layer_color || config.layer_color || "#000000"}
+                  onChange={(e) =>
+                    updateConfig({
+                      song_visuals_separate: true,
+                      song_layer_color: e.target.value,
+                    })
+                  }
+                />
+              </div>
+              <div className="col-12 col-md-2 d-flex align-items-center pb-1">
+                <div className="form-check mb-0">
+                  <input
+                    id="lp-song-shaded"
+                    type="checkbox"
+                    className="form-check-input"
+                    checked={Boolean(config.song_shaded_background)}
+                    onChange={(e) =>
+                      updateConfig({
+                        song_visuals_separate: true,
+                        song_shaded_background: e.target.checked,
+                      })
+                    }
+                  />
+                  <label htmlFor="lp-song-shaded" className="form-check-label">
+                    Shaded BG
+                  </label>
+                </div>
               </div>
             </div>
           </div>

@@ -1,3 +1,5 @@
+import { useEffect } from "react";
+import { syncFontsStylesheet } from "./lib/backend";
 import { AuxPage } from "./pages/AuxPage";
 import { ObsOverlayPage } from "./pages/ObsOverlayPage";
 import { OperatorPage } from "./pages/OperatorPage";
@@ -6,6 +8,10 @@ import { ProjectorPage } from "./pages/ProjectorPage";
 import { StageViewPage } from "./pages/StageViewPage";
 
 export default function App() {
+  useEffect(() => {
+    syncFontsStylesheet();
+  }, []);
+
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
 
   switch (path) {

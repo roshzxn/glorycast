@@ -1,17 +1,12 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Justification {
     Left = 0,
+    #[default]
     Center = 1,
     Right = 2,
-}
-
-impl Default for Justification {
-    fn default() -> Self {
-        Self::Center
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,18 +126,13 @@ pub struct ChordRecord {
     pub songnum: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum VerticalAlign {
     Top,
+    #[default]
     Center,
     Bottom,
-}
-
-impl Default for VerticalAlign {
-    fn default() -> Self {
-        Self::Center
-    }
 }
 
 fn d_true_theme() -> bool { true }
@@ -478,6 +468,47 @@ impl Default for ObsOverlayStyle {
 }
 
 impl ObsOverlayStyle {
+    /// Separate broadcast-clean default style tailored for worship song lyrics (centered translucent 2-line Broadcast Subtitle Bar, zero header/copyright clutter).
+    pub fn default_song() -> Self {
+        Self {
+            preset_id: "worship_2line_bar".to_string(),
+            variant: ObsCardVariant::GlassCard,
+            animation: ObsAnimationKind::Fade,
+            max_width_pct: 90,
+            edge_margin_px: 36,
+            padding_x_px: 32,
+            padding_y_px: 14,
+            border_radius_px: 16,
+            text_align: Justification::Center,
+            bg_color: "#090d16".to_string(),
+            bg_color_secondary: "#131c2e".to_string(),
+            bg_opacity: 0.80,
+            backdrop_blur_px: 14,
+            border_width_px: 1,
+            border_color: "#ffffff".to_string(),
+            border_opacity: 0.14,
+            accent_color: "#38bdf8".to_string(),
+            accent_width_px: 0,
+            show_header_badge: false,
+            header_uppercase: true,
+            header_bg_color: "#090d16".to_string(),
+            header_bg_opacity: 0.72,
+            header_text_color: "#fde047".to_string(),
+            header_font_size_px: 18,
+            primary_font: String::new(),
+            primary_font_size_px: 38,
+            primary_color: "#ffffff".to_string(),
+            primary_weight: 700,
+            secondary_font: String::new(),
+            secondary_font_size_px: 24,
+            secondary_color: "#e2e8f0".to_string(),
+            text_shadow: true,
+            text_outline_px: 0.0,
+            text_outline_color: "#000000".to_string(),
+            show_copyright: false,
+        }
+    }
+
     /// Clamps numeric layout and opacity fields into valid broadcast ranges.
     pub fn normalize(&mut self) {
         self.max_width_pct = self.max_width_pct.clamp(50, 100);
@@ -509,13 +540,39 @@ pub struct ObsPreset {
     pub style: ObsOverlayStyle,
 }
 
+fn d_song_obs_pos() -> ObsPosition {
+    ObsPosition::BottomThird
+}
+fn d_song_obs_style() -> ObsOverlayStyle {
+    ObsOverlayStyle::default_song()
+}
+fn d_obs_song_max_lines() -> u8 {
+    2
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ObsSettings {
+    #[serde(default = "d_true_theme")]
+    pub enabled: bool,
+    #[serde(default = "d_true_theme")]
+    pub verse_enable: bool,
+    #[serde(default = "d_true_theme")]
+    pub song_enable: bool,
     pub bg_mode: ObsBgMode,
     pub theme_index: usize,
     pub show_secondary: bool,
     pub position: ObsPosition,
+    #[serde(default = "d_true_theme")]
+    pub song_separate: bool,
+    #[serde(default = "d_song_obs_pos")]
+    pub song_position: ObsPosition,
+    #[serde(default)]
+    pub song_show_secondary: bool,
+    #[serde(default = "d_obs_song_max_lines")]
+    pub song_max_lines: u8,
+    #[serde(default = "d_song_obs_style")]
+    pub song_style: ObsOverlayStyle,
     pub obs_ws_enabled: bool,
     pub obs_ws_url: String,
     pub obs_ws_password: String,
@@ -533,10 +590,18 @@ pub struct ObsSettings {
 impl Default for ObsSettings {
     fn default() -> Self {
         Self {
+            enabled: true,
+            verse_enable: true,
+            song_enable: true,
             bg_mode: ObsBgMode::Transparent,
             theme_index: 0,
             show_secondary: true,
             position: ObsPosition::BottomThird,
+            song_separate: true,
+            song_position: ObsPosition::BottomThird,
+            song_show_secondary: false,
+            song_max_lines: 2,
+            song_style: ObsOverlayStyle::default_song(),
             obs_ws_enabled: false,
             obs_ws_url: "ws://127.0.0.1:4455".to_string(),
             obs_ws_password: String::new(),
@@ -551,9 +616,11 @@ impl Default for ObsSettings {
 }
 
 impl ObsSettings {
-    /// Normalizes active style and custom presets into safe bounds.
+    /// Normalizes active Verse and Song styles and custom presets into safe bounds.
     pub fn normalize(&mut self) {
+        self.song_max_lines = self.song_max_lines.min(8);
         self.style.normalize();
+        self.song_style.normalize();
         for preset in &mut self.custom_presets {
             preset.style.normalize();
         }
@@ -657,13 +724,74 @@ pub enum WindowManagerCommand {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct StageMonitorSettings {
+    pub show_time: bool,
+    pub show_header: bool,
+    pub show_up_next: bool,
+    pub show_secondary: bool,
+    pub show_chords: bool,
+    pub mirror_program: bool,
+    pub green_screen: bool,
+    pub bg_color: String,
+    pub primary_color: String,
+    pub secondary_color: String,
+    pub primary_font: String,
+    pub max_font_size: u16,
+    pub padding_px: u16,
+    pub text_align: Justification,
+}
+
+impl Default for StageMonitorSettings {
+    fn default() -> Self {
+        Self {
+            show_time: false,
+            show_header: false,
+            show_up_next: false,
+            show_secondary: true,
+            show_chords: true,
+            mirror_program: false,
+            green_screen: false,
+            bg_color: "#000000".to_string(),
+            primary_color: "#FFFFFF".to_string(),
+            secondary_color: "#FDE68A".to_string(),
+            primary_font: String::new(),
+            max_font_size: 160,
+            padding_px: 36,
+            text_align: Justification::Center,
+        }
+    }
+}
+
+impl StageMonitorSettings {
+    /// Clamps stage monitor sizing and padding into safe screen ranges.
+    pub fn normalize(&mut self) {
+        self.max_font_size = self.max_font_size.clamp(48, 240);
+        self.padding_px = self.padding_px.clamp(8, 120);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ScreenSettings {
+    #[serde(default = "d_true_theme")]
     pub main_screen_enable: bool,
+    #[serde(default = "d_true_theme")]
+    pub main_verse_enable: bool,
+    #[serde(default)]
+    pub main_song_enable: bool,
     pub main_monitor_index: Option<usize>,
     pub main_fullscreen: Option<bool>,
     pub stage_screen_enable: bool,
+    #[serde(default = "d_true_theme")]
+    pub stage_output_enable: bool,
+    #[serde(default = "d_true_theme")]
+    pub stage_verse_enable: bool,
+    #[serde(default = "d_true_theme")]
+    pub stage_song_enable: bool,
     pub stage_monitor_index: Option<usize>,
     pub stage_fullscreen: bool,
+    #[serde(default = "d_true_theme")]
+    pub aux_screen_enable: bool,
     pub aux_monitor_index: Option<usize>,
     pub aux_fullscreen: bool,
     pub auto_open_on_present: bool,
@@ -673,11 +801,17 @@ impl Default for ScreenSettings {
     fn default() -> Self {
         Self {
             main_screen_enable: true,
+            main_verse_enable: true,
+            main_song_enable: false,
             main_monitor_index: None,
             main_fullscreen: None,
             stage_screen_enable: false,
+            stage_output_enable: true,
+            stage_verse_enable: true,
+            stage_song_enable: true,
             stage_monitor_index: None,
             stage_fullscreen: false,
+            aux_screen_enable: true,
             aux_monitor_index: None,
             aux_fullscreen: false,
             auto_open_on_present: true,
@@ -685,31 +819,21 @@ impl Default for ScreenSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum UiThemeKind {
+    #[default]
     Oled,
     Midnight,
 }
 
-impl Default for UiThemeKind {
-    fn default() -> Self {
-        Self::Oled
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum LyricsTitleMode {
+    #[default]
     Off,
     FirstSlide,
     AllSlides,
-}
-
-impl Default for LyricsTitleMode {
-    fn default() -> Self {
-        Self::Off
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -732,6 +856,20 @@ pub struct AppConfig {
     pub layer_color: String,
     pub text1_color: String,
     pub text2_color: String,
+    #[serde(default)]
+    pub song_visuals_separate: bool,
+    #[serde(default)]
+    pub song_background_asset: Option<String>,
+    #[serde(default)]
+    pub song_is_video_background: bool,
+    #[serde(default)]
+    pub song_shaded_background: bool,
+    #[serde(default = "d_black_hex")]
+    pub song_layer_color: String,
+    #[serde(default = "d_white_hex")]
+    pub song_text1_color: String,
+    #[serde(default = "d_white_hex")]
+    pub song_text2_color: String,
     pub enable_transition: bool,
     pub show_date: bool,
     pub show_vv_logo: bool,
@@ -759,6 +897,8 @@ pub struct AppConfig {
     pub voice: VoiceSettings,
     #[serde(default)]
     pub screens: ScreenSettings,
+    #[serde(default)]
+    pub stage_monitor: StageMonitorSettings,
 }
 
 impl Default for AppConfig {
@@ -773,7 +913,7 @@ impl Default for AppConfig {
             dark_mode: true,
             ui_theme: UiThemeKind::default(),
             active_verse_theme: 0,
-            active_lyrics_theme: 0,
+            active_lyrics_theme: 9,
             background_asset: None,
             is_video_background: false,
             logo_asset: None,
@@ -781,6 +921,13 @@ impl Default for AppConfig {
             layer_color: "#000000".to_string(),
             text1_color: "#FFFFFF".to_string(),
             text2_color: "#FFFFFF".to_string(),
+            song_visuals_separate: true,
+            song_background_asset: None,
+            song_is_video_background: false,
+            song_shaded_background: false,
+            song_layer_color: "#000000".to_string(),
+            song_text1_color: "#FFFFFF".to_string(),
+            song_text2_color: "#FFFFFF".to_string(),
             enable_transition: true,
             show_date: false,
             show_vv_logo: false,
@@ -800,6 +947,7 @@ impl Default for AppConfig {
             remote: RemoteSettings::default(),
             voice: VoiceSettings::default(),
             screens: ScreenSettings::default(),
+            stage_monitor: StageMonitorSettings::default(),
         }
     }
 }
@@ -851,6 +999,8 @@ mod tests {
         obj.remove("lyrics_use_song_font");
         obj.remove("lyrics_show_title_intro");
         obj.remove("lyrics_show_copyright_footer");
+        obj.remove("song_visuals_separate");
+        obj.remove("song_text1_color");
         obj.insert("dark_mode".to_string(), serde_json::Value::Bool(false));
 
         let parsed: AppConfig = serde_json::from_value(val).unwrap();
@@ -863,6 +1013,38 @@ mod tests {
         assert!(parsed.lyrics_use_song_font);
         assert!(!parsed.lyrics_show_title_intro);
         assert!(parsed.lyrics_show_copyright_footer);
+        assert!(parsed.obs.song_separate);
+        assert_eq!(parsed.obs.song_style.preset_id, "worship_2line_bar");
+        assert_eq!(parsed.obs.song_max_lines, 2);
+        assert!(!parsed.obs.song_show_secondary);
+        assert!(!parsed.song_visuals_separate);
+        assert_eq!(parsed.song_text1_color, "#ffffff");
+    }
+
+    #[test]
+    fn obs_settings_separate_song_style_backward_compat_and_normalize() {
+        let mut obs = ObsSettings::default();
+        assert!(obs.song_separate);
+        assert_eq!(obs.style.preset_id, "sapphire-accent");
+        assert_eq!(obs.song_style.preset_id, "worship_2line_bar");
+        assert_eq!(obs.song_max_lines, 2);
+        assert!(!obs.song_show_secondary);
+        assert!(!obs.song_style.show_header_badge);
+        assert!(!obs.song_style.show_copyright);
+        assert!(obs.enabled);
+        assert!(obs.verse_enable);
+        assert!(obs.song_enable);
+        let screens = ScreenSettings::default();
+        assert!(screens.main_screen_enable);
+        assert!(screens.main_verse_enable);
+        assert!(!screens.main_song_enable);
+        assert!(screens.stage_output_enable);
+        assert!(screens.aux_screen_enable);
+        obs.song_style.max_width_pct = 20;
+        obs.song_max_lines = 40;
+        obs.normalize();
+        assert_eq!(obs.song_style.max_width_pct, 50);
+        assert_eq!(obs.song_max_lines, 8);
     }
 
     #[test]
@@ -887,6 +1069,8 @@ mod tests {
         assert_eq!(parsed.style.animation, ObsAnimationKind::SlideUp);
         assert_eq!(parsed.style.max_width_pct, 82);
         assert_eq!(parsed.style.edge_margin_px, 40);
+        assert_eq!(parsed.song_max_lines, 2);
+        assert!(!parsed.song_show_secondary);
         assert!(parsed.custom_presets.is_empty());
 
         let mut custom = parsed.clone();

@@ -265,8 +265,8 @@ pub fn parse_csv_booknames(raw: &str) -> Vec<String> {
         out.push(tail);
     }
     if out.len() < 66 {
-        for idx in out.len()..66 {
-            out.push(BOOKS[idx].english.to_string());
+        for meta in BOOKS.iter().skip(out.len()) {
+            out.push(meta.english.to_string());
         }
     }
     out

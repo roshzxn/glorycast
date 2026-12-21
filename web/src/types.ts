@@ -236,10 +236,18 @@ export interface ObsPreset {
 }
 
 export interface ObsSettings {
+  enabled?: boolean;
+  verse_enable?: boolean;
+  song_enable?: boolean;
   bg_mode: ObsBgMode;
   theme_index: number;
   show_secondary: boolean;
   position: ObsPosition;
+  song_separate?: boolean;
+  song_position?: ObsPosition;
+  song_show_secondary?: boolean;
+  song_max_lines?: number;
+  song_style?: ObsOverlayStyle;
   obs_ws_enabled: boolean;
   obs_ws_url: string;
   obs_ws_password: string;
@@ -285,11 +293,17 @@ export type NativeWindowKind = "projector" | "stageview" | "aux" | "obs" | "remo
 
 export interface ScreenSettings {
   main_screen_enable: boolean;
+  main_verse_enable?: boolean;
+  main_song_enable?: boolean;
   main_monitor_index: number | null;
   main_fullscreen: boolean | null;
   stage_screen_enable: boolean;
+  stage_output_enable?: boolean;
+  stage_verse_enable?: boolean;
+  stage_song_enable?: boolean;
   stage_monitor_index: number | null;
   stage_fullscreen: boolean;
+  aux_screen_enable?: boolean;
   aux_monitor_index: number | null;
   aux_fullscreen: boolean;
   auto_open_on_present: boolean;
@@ -313,6 +327,13 @@ export interface AppConfig {
   layer_color: string;
   text1_color: string;
   text2_color: string;
+  song_visuals_separate?: boolean;
+  song_background_asset?: string | null;
+  song_is_video_background?: boolean;
+  song_shaded_background?: boolean;
+  song_layer_color?: string;
+  song_text1_color?: string;
+  song_text2_color?: string;
   enable_transition: boolean;
   show_date: boolean;
   show_vv_logo: boolean;
@@ -332,6 +353,7 @@ export interface AppConfig {
   remote: RemoteSettings;
   voice: VoiceSettings;
   screens?: ScreenSettings;
+  stage_monitor?: StageMonitorSettings;
 }
 
 export type PresentationMode =
@@ -371,6 +393,10 @@ export type PresentationMode =
       stanza_label?: string | null;
       is_title_slide?: boolean;
       show_copyright_footer?: boolean;
+      obs_primary?: string;
+      obs_secondary?: string | null;
+      obs_sub_index?: number;
+      obs_sub_count?: number;
     }
   | {
       type: "media";
@@ -392,6 +418,13 @@ export interface PresentationState {
   layer_color: string;
   text1_color: string;
   text2_color: string;
+  song_visuals_separate?: boolean;
+  song_background_asset?: string | null;
+  song_is_video_background?: boolean;
+  song_shaded_background?: boolean;
+  song_layer_color?: string;
+  song_text1_color?: string;
+  song_text2_color?: string;
   enable_transition: boolean;
   show_date: boolean;
   show_vv_logo: boolean;
@@ -412,6 +445,23 @@ export interface AuxState {
   revision: number;
 }
 
+export interface StageMonitorSettings {
+  show_time: boolean;
+  show_header: boolean;
+  show_up_next: boolean;
+  show_secondary: boolean;
+  show_chords: boolean;
+  mirror_program: boolean;
+  green_screen: boolean;
+  bg_color: string;
+  primary_color: string;
+  secondary_color: string;
+  primary_font: string;
+  max_font_size: number;
+  padding_px: number;
+  text_align: Justification;
+}
+
 export interface StageState {
   alert_message: string;
   show_time: boolean;
@@ -420,6 +470,7 @@ export interface StageState {
   live_chord_key: string | null;
   live_chord_text: string | null;
   transpose_steps: number;
+  settings?: StageMonitorSettings;
 }
 
 export interface DetectionCandidate {
@@ -454,6 +505,7 @@ export interface LiveSnapshot {
   stage: StageState;
   obs: ObsSettings;
   voice: VoiceStatus;
+  screens?: ScreenSettings;
 }
 
 export interface AudioDeviceInfo {
@@ -470,6 +522,8 @@ export interface RemoteInfo {
   remote_url: string;
   obs_url: string;
   obs_local_url?: string;
+  obs_verse_url?: string;
+  obs_song_url?: string;
   require_pin: boolean;
   qr_svg: string;
 }

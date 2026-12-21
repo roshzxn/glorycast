@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import { SlideCanvas } from "./SlideCanvas";
+import { resolveBackendUrl } from "../lib/backend";
 import {
   DEFAULT_THEME_PRESET,
   STUDIO_THEME_TEMPLATES,
@@ -154,7 +155,7 @@ export function ThemeBuilderModal({
     is_live: true,
     theme_only: false,
     theme: active,
-    background_url: backgroundUrl || "/media/backgrounds/e.jpg",
+    background_url: resolveBackendUrl(backgroundUrl || "/media/backgrounds/e.jpg"),
     is_video_background: /\.(mp4|webm|mov)$/i.test(backgroundUrl || ""),
     shaded_background: false,
     layer_color: "#000000",

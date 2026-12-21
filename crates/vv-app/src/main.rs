@@ -13,6 +13,7 @@ use tracing_subscriber::EnvFilter;
 use vv_core::NativeWindowKind;
 use vv_db::{AppPaths, LibraryDb};
 use vv_import::import_library_folder;
+use vv_server::state::encode_query_component;
 use vv_server::{AppState, build_router};
 
 fn find_web_dist() -> PathBuf {
@@ -95,9 +96,54 @@ fn open_url_fallback(url: &str) {
     let _ = Command::new("xdg-open").arg(url).spawn();
 }
 
-fn open_browser_app(port: u16, open_displays: bool) {
-    let operator_url = format!("http://127.0.0.1:{port}/operator");
-    let projector_url = format!("http://127.0.0.1:{port}/projector");
+fn normalize_backend_arg(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "local" | "self" | "default" | "reset" | "none"
+        )
+    {
+        return None;
+    }
+    let mut url = if let Some(rest) = trimmed.strip_prefix("ws://") {
+        format!("http://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("wss://") {
+        format!("https://{rest}")
+    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    while url.ends_with('/') {
+        url.pop();
+    }
+    if let Some(without_scheme) = url.strip_prefix("http://") {
+        let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
+        let has_port = if authority.starts_with('[') {
+            authority.contains("]:")
+        } else {
+            authority.contains(':')
+        };
+        if !has_port {
+            url = format!("http://{authority}:50010");
+        } else {
+            url = format!("http://{authority}");
+        }
+    }
+    Some(url)
+}
+
+fn with_backend_query(base_url: String, backend_url: Option<&str>) -> String {
+    match backend_url {
+        Some(b) if !b.is_empty() => format!("{base_url}?backend={}", encode_query_component(b)),
+        _ => base_url,
+    }
+}
+
+fn open_browser_app(port: u16, open_displays: bool, backend_url: Option<&str>) {
+    let operator_url = with_backend_query(format!("http://127.0.0.1:{port}/operator"), backend_url);
+    let projector_url = with_backend_query(format!("http://127.0.0.1:{port}/projector"), backend_url);
     if let Some(browser) = find_chromium_app_browser() {
         let _ = Command::new(&browser)
             .arg(format!("--app={operator_url}"))
@@ -127,6 +173,7 @@ fn main() -> Result<()> {
     let mut port_override: Option<u16> = None;
     let mut data_root: Option<PathBuf> = None;
     let mut import_folder: Option<PathBuf> = None;
+    let mut backend_override: Option<String> = None;
     let mut no_open = false;
     let mut open_displays = false;
 
@@ -143,6 +190,10 @@ fn main() -> Result<()> {
             }
             "--import-folder" if i + 1 < args.len() => {
                 import_folder = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--backend" if i + 1 < args.len() => {
+                backend_override = normalize_backend_arg(&args[i + 1]);
                 i += 2;
             }
             "--no-open" => {
@@ -248,7 +299,14 @@ fn main() -> Result<()> {
                         None,
                         None,
                     );
-                    Some((mon, full, state.window_url(NativeWindowKind::Projector)))
+                    Some((
+                        mon,
+                        full,
+                        state.window_url_with_backend(
+                            NativeWindowKind::Projector,
+                            backend_override.as_deref(),
+                        ),
+                    ))
                 } else {
                     None
                 }
@@ -272,7 +330,10 @@ fn main() -> Result<()> {
             });
 
             host.run(
-                format!("http://127.0.0.1:{port}/operator"),
+                with_backend_query(
+                    format!("http://127.0.0.1:{port}/operator"),
+                    backend_override.as_deref(),
+                ),
                 initial_projector,
                 cmd_rx,
             );
@@ -281,10 +342,35 @@ fn main() -> Result<()> {
     }
 
     if !no_open {
-        open_browser_app(port, open_displays);
+        open_browser_app(port, open_displays, backend_override.as_deref());
     }
 
     let router = build_router(state);
     rt.block_on(async move { axum::serve(listener, router).await })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_backend_arg, with_backend_query};
+
+    #[test]
+    fn normalizes_backend_cli_arg_and_builds_query_url() {
+        assert_eq!(normalize_backend_arg("local"), None);
+        assert_eq!(
+            normalize_backend_arg("192.168.1.50"),
+            Some("http://192.168.1.50:50010".to_string())
+        );
+        assert_eq!(
+            normalize_backend_arg("http://studio-pc.local:50122/operator"),
+            Some("http://studio-pc.local:50122".to_string())
+        );
+        assert_eq!(
+            with_backend_query(
+                "http://127.0.0.1:50010/operator".to_string(),
+                Some("http://192.168.1.50:50010")
+            ),
+            "http://127.0.0.1:50010/operator?backend=http%3A%2F%2F192.168.1.50%3A50010"
+        );
+    }
 }

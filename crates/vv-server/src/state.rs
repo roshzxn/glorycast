@@ -11,8 +11,8 @@ use vv_core::{
     LiveSnapshot, LyricsTitleMode, MatchKind, MediaKind, NativeWindowKind, ObsSettings,
     PresentationMode, PresentationState, ScheduleItem, SongRecord, SongSlidePair,
     SongTitleIntroMeta, StageState, ThemePreset, VoiceSettings, WindowManagerCommand,
-    WsServerEvent, book_meta, chapters_in_book, parse_song_slides_full, transpose_chord_text,
-    verses_in_chapter,
+    WsServerEvent, book_meta, chapters_in_book, compute_obs_song_slice, parse_song_slides_full,
+    transpose_chord_text, verses_in_chapter,
 };
 use vv_db::{
     AppPaths, LibraryDb, load_config, load_schedule, load_themes, save_config, save_schedule,
@@ -55,28 +55,20 @@ impl AppState {
         if let Some(t) = themes.get(config.active_verse_theme).or_else(|| themes.first()) {
             pres.theme = t.clone();
         }
-        pres.background_url = config
-            .background_asset
-            .as_deref()
-            .map(Self::bg_asset_to_url);
-        pres.is_video_background = config.is_video_background;
-        pres.shaded_background = config.shaded_background;
-        pres.layer_color = config.layer_color.clone();
-        pres.text1_color = config.text1_color.clone();
-        pres.text2_color = config.text2_color.clone();
-        pres.enable_transition = config.enable_transition;
-        pres.show_date = config.show_date;
-        pres.show_vv_logo = config.show_vv_logo;
-        pres.show_custom_logo = config.show_custom_logo;
-        pres.logo_line1 = config.logo_line1.clone();
-        pres.logo_line2 = config.logo_line2.clone();
+        Self::sync_pres_visuals(&mut pres, &config, false);
 
         let snap = LiveSnapshot {
             presentation: pres,
             aux: AuxState::default(),
-            stage: StageState::default(),
+            stage: vv_core::StageState {
+                show_time: config.stage_monitor.show_time,
+                green_screen: config.stage_monitor.green_screen,
+                settings: config.stage_monitor.clone(),
+                ..StageState::default()
+            },
             obs: config.obs.clone(),
             voice: Default::default(),
+            screens: config.screens.clone(),
         };
 
         let (tx, _) = broadcast::channel(64);
@@ -104,7 +96,7 @@ impl AppState {
 
     pub async fn broadcast_snapshot(&self) {
         let snap = self.snapshot.read().await.clone();
-        let _ = self.tx.send(WsServerEvent::Snapshot(snap));
+        let _ = self.tx.send(WsServerEvent::Snapshot(Box::new(snap)));
     }
 
     fn resolve_versions(&self, cfg: &AppConfig) -> (Option<BibleVersionMeta>, Option<BibleVersionMeta>) {
@@ -201,7 +193,7 @@ impl AppState {
             if let Some(t) = themes.get(cfg.active_verse_theme).or_else(|| themes.first()) {
                 snap.presentation.theme = t.clone();
             }
-            Self::sync_pres_visuals(&mut snap.presentation, &cfg);
+            Self::sync_pres_visuals(&mut snap.presentation, &cfg, false);
             snap.presentation.mode = PresentationMode::Verse {
                 book,
                 chapter,
@@ -223,12 +215,14 @@ impl AppState {
             snap.stage.live_chord_key = None;
         }
         self.broadcast_snapshot().await;
-        self.maybe_auto_open_presentation(&cfg).await;
+        self.maybe_auto_open_presentation(&cfg, Some(false)).await;
 
-        if obs_cfg.obs_ws_enabled && !obs_scene.is_empty() {
-            tokio::spawn(async move {
-                let _ = trigger_obs_scene(&obs_cfg, &obs_scene).await;
-            });
+        if obs_cfg.obs_ws_enabled
+            && obs_cfg.enabled
+            && obs_cfg.verse_enable
+            && !obs_scene.is_empty()
+        {
+            Self::spawn_obs_scene_switch(obs_cfg, obs_scene);
         }
         Ok(())
     }
@@ -273,10 +267,27 @@ impl AppState {
         )
     }
 
+    fn effective_obs_song_max_lines(obs: &ObsSettings) -> u8 {
+        if obs.enabled && obs.song_enable {
+            obs.song_max_lines
+        } else {
+            0
+        }
+    }
+
+    fn effective_obs_song_show_secondary(obs: &ObsSettings) -> bool {
+        if obs.song_separate {
+            obs.song_show_secondary
+        } else {
+            obs.show_secondary
+        }
+    }
+
     fn build_lyrics_presentation_mode(
         song: &SongRecord,
         slides: &[SongSlidePair],
         idx: usize,
+        requested_sub_idx: usize,
         cfg: &AppConfig,
     ) -> PresentationMode {
         let curr = &slides[idx];
@@ -302,6 +313,14 @@ impl AppState {
         } else {
             None
         };
+        let obs_slice = compute_obs_song_slice(
+            &curr.primary,
+            curr.secondary.as_deref(),
+            curr.is_title_slide,
+            Self::effective_obs_song_max_lines(&cfg.obs),
+            Self::effective_obs_song_show_secondary(&cfg.obs),
+            requested_sub_idx,
+        );
         PresentationMode::Lyrics {
             song_id: song.id,
             title: song.name.clone(),
@@ -327,10 +346,23 @@ impl AppState {
             stanza_label: curr.stanza_label.clone(),
             is_title_slide: curr.is_title_slide,
             show_copyright_footer: cfg.lyrics_show_copyright_footer,
+            obs_primary: obs_slice.obs_primary,
+            obs_secondary: obs_slice.obs_secondary,
+            obs_sub_index: obs_slice.obs_sub_index,
+            obs_sub_count: obs_slice.obs_sub_count,
         }
     }
 
     pub async fn present_song_slide(&self, song_id: i64, slide_idx: usize) -> Result<()> {
+        self.present_song_slide_at(song_id, slide_idx, 0).await
+    }
+
+    pub async fn present_song_slide_at(
+        &self,
+        song_id: i64,
+        slide_idx: usize,
+        sub_idx: usize,
+    ) -> Result<()> {
         let cfg = self.config.read().await.clone();
         let themes = self.themes.read().await.clone();
         let song = self
@@ -341,11 +373,11 @@ impl AppState {
         if slides.is_empty() {
             anyhow::bail!("Song has no slides");
         }
-        if slide_idx == 0 {
+        if slide_idx == 0 && sub_idx == 0 {
             let _ = self.db.increment_song_usage(song_id);
         }
         let idx = slide_idx.min(slides.len() - 1);
-        let mode = Self::build_lyrics_presentation_mode(&song, &slides, idx, &cfg);
+        let mode = Self::build_lyrics_presentation_mode(&song, &slides, idx, sub_idx, &cfg);
 
         // Lookup optional matching chord sheet for musicians' StageView
         let chord_opt = self
@@ -370,7 +402,7 @@ impl AppState {
             if let Some(t) = themes.get(cfg.active_lyrics_theme).or_else(|| themes.first()) {
                 snap.presentation.theme = t.clone();
             }
-            Self::sync_pres_visuals(&mut snap.presentation, &cfg);
+            Self::sync_pres_visuals(&mut snap.presentation, &cfg, true);
             snap.presentation.mode = mode;
             snap.presentation.revision += 1;
             if let Some(ch) = chord_opt {
@@ -385,12 +417,59 @@ impl AppState {
             }
         }
         self.broadcast_snapshot().await;
-        self.maybe_auto_open_presentation(&cfg).await;
+        self.maybe_auto_open_presentation(&cfg, Some(true)).await;
 
-        if obs_cfg.obs_ws_enabled && !obs_scene.is_empty() {
-            tokio::spawn(async move {
-                let _ = trigger_obs_scene(&obs_cfg, &obs_scene).await;
-            });
+        if obs_cfg.obs_ws_enabled
+            && obs_cfg.enabled
+            && obs_cfg.song_enable
+            && !obs_scene.is_empty()
+        {
+            Self::spawn_obs_scene_switch(obs_cfg, obs_scene);
+        }
+        Ok(())
+    }
+
+    /// Steps only OBS's 2-line slice within the active stanza without disturbing Stageview.
+    pub async fn select_song_sub_slide(&self, sub_idx: usize) -> Result<()> {
+        let cfg = self.config.read().await.clone();
+        let active_song = self.active_song.read().await.clone();
+        let Some((_song, slides)) = active_song else {
+            return Ok(());
+        };
+        let max_lines = Self::effective_obs_song_max_lines(&cfg.obs);
+        let show_sec = Self::effective_obs_song_show_secondary(&cfg.obs);
+        let changed = {
+            let mut snap = self.snapshot.write().await;
+            if let PresentationMode::Lyrics {
+                slide_idx,
+                obs_primary,
+                obs_secondary,
+                obs_sub_index,
+                obs_sub_count,
+                ..
+            } = &mut snap.presentation.mode
+                && let Some(curr) = slides.get(*slide_idx)
+            {
+                let slice = compute_obs_song_slice(
+                    &curr.primary,
+                    curr.secondary.as_deref(),
+                    curr.is_title_slide,
+                    max_lines,
+                    show_sec,
+                    sub_idx,
+                );
+                *obs_primary = slice.obs_primary;
+                *obs_secondary = slice.obs_secondary;
+                *obs_sub_index = slice.obs_sub_index;
+                *obs_sub_count = slice.obs_sub_count;
+                snap.presentation.revision += 1;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.broadcast_snapshot().await;
         }
         Ok(())
     }
@@ -398,23 +477,34 @@ impl AppState {
     pub async fn next_slide(&self) -> Result<()> {
         let active_song = self.active_song.read().await.clone();
         if let Some((song, slides)) = active_song {
-            let curr_idx = {
+            let cfg = self.config.read().await.clone();
+            let (curr_idx, curr_sub, curr_sub_count) = {
                 let snap = self.snapshot.read().await;
                 match &snap.presentation.mode {
-                    PresentationMode::Lyrics { slide_idx, .. } => *slide_idx,
-                    _ => 0,
+                    PresentationMode::Lyrics {
+                        slide_idx,
+                        obs_sub_index,
+                        obs_sub_count,
+                        ..
+                    } => (*slide_idx, *obs_sub_index, *obs_sub_count),
+                    _ => (0, 0, 1),
                 }
             };
+            if Self::effective_obs_song_max_lines(&cfg.obs) > 0 && curr_sub + 1 < curr_sub_count {
+                return self.select_song_sub_slide(curr_sub + 1).await;
+            }
             if curr_idx + 1 < slides.len() {
-                return self.present_song_slide(song.id, curr_idx + 1).await;
+                return self.present_song_slide_at(song.id, curr_idx + 1, 0).await;
             }
             return Ok(());
         }
         let active_verse = *self.active_verse.read().await;
         if let Some((b, c, v)) = active_verse {
+            let two_verses = self.config.read().await.two_verses_per_slide;
+            let step: u16 = if two_verses { 2 } else { 1 };
             let max_v = verses_in_chapter(b, c);
-            if v < max_v {
-                return self.present_verse(b, c, v + 1).await;
+            if v + step <= max_v {
+                return self.present_verse(b, c, v + step).await;
             } else if (c as usize) < chapters_in_book(b) {
                 return self.present_verse(b, c + 1, 1).await;
             }
@@ -424,7 +514,71 @@ impl AppState {
 
     pub async fn prev_slide(&self) -> Result<()> {
         let active_song = self.active_song.read().await.clone();
-        if let Some((song, _)) = active_song {
+        if let Some((song, slides)) = active_song {
+            let cfg = self.config.read().await.clone();
+            let (curr_idx, curr_sub) = {
+                let snap = self.snapshot.read().await;
+                match &snap.presentation.mode {
+                    PresentationMode::Lyrics {
+                        slide_idx,
+                        obs_sub_index,
+                        ..
+                    } => (*slide_idx, *obs_sub_index),
+                    _ => (0, 0),
+                }
+            };
+            let max_lines = Self::effective_obs_song_max_lines(&cfg.obs);
+            if max_lines > 0 && curr_sub > 0 {
+                return self.select_song_sub_slide(curr_sub - 1).await;
+            }
+            if curr_idx > 0 {
+                let target_idx = curr_idx - 1;
+                let target_sub = if max_lines > 0 {
+                    slides
+                        .get(target_idx)
+                        .map(|sl| {
+                            compute_obs_song_slice(
+                                &sl.primary,
+                                sl.secondary.as_deref(),
+                                sl.is_title_slide,
+                                max_lines,
+                                Self::effective_obs_song_show_secondary(&cfg.obs),
+                                usize::MAX,
+                            )
+                            .obs_sub_index
+                        })
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                return self.present_song_slide_at(song.id, target_idx, target_sub).await;
+            }
+            return Ok(());
+        }
+        let active_verse = *self.active_verse.read().await;
+        if let Some((b, c, v)) = active_verse {
+            let two_verses = self.config.read().await.two_verses_per_slide;
+            let step: u16 = if two_verses { 2 } else { 1 };
+            if v > 1 {
+                let target_v = v.saturating_sub(step).max(1);
+                return self.present_verse(b, c, target_v).await;
+            } else if c > 1 {
+                let prev_max = verses_in_chapter(b, c - 1);
+                let target_v = if two_verses && prev_max >= 2 && prev_max.is_multiple_of(2) {
+                    prev_max - 1
+                } else {
+                    prev_max
+                };
+                return self.present_verse(b, c - 1, target_v).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Jumps straight across whole stanzas even when OBS 2-line sub-paging is active.
+    pub async fn step_stanza(&self, forward: bool) -> Result<()> {
+        let active_song = self.active_song.read().await.clone();
+        if let Some((song, slides)) = active_song {
             let curr_idx = {
                 let snap = self.snapshot.read().await;
                 match &snap.presentation.mode {
@@ -432,21 +586,20 @@ impl AppState {
                     _ => 0,
                 }
             };
-            if curr_idx > 0 {
-                return self.present_song_slide(song.id, curr_idx - 1).await;
+            if forward {
+                if curr_idx + 1 < slides.len() {
+                    return self.present_song_slide_at(song.id, curr_idx + 1, 0).await;
+                }
+            } else if curr_idx > 0 {
+                return self.present_song_slide_at(song.id, curr_idx - 1, 0).await;
             }
             return Ok(());
         }
-        let active_verse = *self.active_verse.read().await;
-        if let Some((b, c, v)) = active_verse {
-            if v > 1 {
-                return self.present_verse(b, c, v - 1).await;
-            } else if c > 1 {
-                let prev_max = verses_in_chapter(b, c - 1);
-                return self.present_verse(b, c - 1, prev_max).await;
-            }
+        if forward {
+            self.next_slide().await
+        } else {
+            self.prev_slide().await
         }
-        Ok(())
     }
 
     pub async fn toggle_blank(&self) {
@@ -462,11 +615,9 @@ impl AppState {
             snap.presentation.revision += 1;
         }
         self.broadcast_snapshot().await;
-        if cfg.obs.obs_ws_enabled && !cfg.obs.scene_on_blank.is_empty() {
+        if cfg.obs.obs_ws_enabled && cfg.obs.enabled && !cfg.obs.scene_on_blank.is_empty() {
             let s = cfg.obs.scene_on_blank.clone();
-            tokio::spawn(async move {
-                let _ = trigger_obs_scene(&cfg.obs, &s).await;
-            });
+            Self::spawn_obs_scene_switch(cfg.obs.clone(), s);
         }
     }
 
@@ -486,7 +637,7 @@ impl AppState {
             snap.presentation.revision += 1;
         }
         self.broadcast_snapshot().await;
-        self.maybe_auto_open_presentation(&cfg).await;
+        self.maybe_auto_open_presentation(&cfg, None).await;
     }
 
     pub async fn present_media(&self, kind: MediaKind, asset_url: String, fit_contain: bool) {
@@ -505,7 +656,7 @@ impl AppState {
             snap.presentation.revision += 1;
         }
         self.broadcast_snapshot().await;
-        self.maybe_auto_open_presentation(&cfg).await;
+        self.maybe_auto_open_presentation(&cfg, None).await;
     }
 
     pub async fn toggle_theme_only(&self) {
@@ -540,7 +691,9 @@ impl AppState {
         caption: Option<String>,
     ) {
         let cfg = self.config.read().await.clone();
-        let should_open = (asset_url.is_some() || caption.is_some()) && cfg.screens.auto_open_on_present;
+        let should_open = (asset_url.is_some() || caption.is_some())
+            && cfg.screens.auto_open_on_present
+            && cfg.screens.aux_screen_enable;
         {
             let mut snap = self.snapshot.write().await;
             snap.aux.is_live = asset_url.is_some() || caption.is_some();
@@ -585,13 +738,19 @@ impl AppState {
 
     pub async fn add_song_to_schedule(&self, song_id: i64) -> Result<()> {
         if let Some(song) = self.db.get_song(song_id)? {
-            let mut sch = self.schedule.write().await;
-            sch.push(ScheduleItem::Song {
-                id: Uuid::new_v4().to_string(),
-                song_id: song.id,
-                title: song.name,
-            });
-            save_schedule(&self.paths, &sch)?;
+            let updated = {
+                let mut sch = self.schedule.write().await;
+                sch.push(ScheduleItem::Song {
+                    id: Uuid::new_v4().to_string(),
+                    song_id: song.id,
+                    title: song.name,
+                });
+                save_schedule(&self.paths, &sch)?;
+                sch.clone()
+            };
+            let _ = self
+                .tx
+                .send(WsServerEvent::ScheduleUpdated { schedule: updated });
         }
         Ok(())
     }
@@ -600,11 +759,16 @@ impl AppState {
         let live_pos = {
             let snap = self.snapshot.read().await;
             match &snap.presentation.mode {
-                PresentationMode::Lyrics { song_id, slide_idx, .. } => Some((*song_id, *slide_idx)),
+                PresentationMode::Lyrics {
+                    song_id,
+                    slide_idx,
+                    obs_sub_index,
+                    ..
+                } => Some((*song_id, *slide_idx, *obs_sub_index)),
                 _ => None,
             }
         };
-        let Some((live_id, slide_idx)) = live_pos else {
+        let Some((live_id, slide_idx, obs_sub_index)) = live_pos else {
             return Ok(());
         };
         if let Some(target_id) = updated_song_id
@@ -622,14 +786,15 @@ impl AppState {
             return Ok(());
         }
         let idx = slide_idx.min(slides.len() - 1);
-        let mode = Self::build_lyrics_presentation_mode(&song, &slides, idx, &cfg);
+        let mode =
+            Self::build_lyrics_presentation_mode(&song, &slides, idx, obs_sub_index, &cfg);
         *self.active_song.write().await = Some((song, slides));
         {
             let mut snap = self.snapshot.write().await;
             if let Some(t) = themes.get(cfg.active_lyrics_theme).or_else(|| themes.first()) {
                 snap.presentation.theme = t.clone();
             }
-            Self::sync_pres_visuals(&mut snap.presentation, &cfg);
+            Self::sync_pres_visuals(&mut snap.presentation, &cfg, true);
             snap.presentation.mode = mode;
             snap.presentation.revision += 1;
         }
@@ -642,36 +807,49 @@ impl AppState {
             new_cfg.show_lyrics_two_lines = new_cfg.lyrics_lines_per_slide == 2;
         }
         new_cfg.obs.normalize();
+        new_cfg.stage_monitor.normalize();
         save_config(&self.paths, &new_cfg)?;
         {
             let mut cfg_w = self.config.write().await;
             *cfg_w = new_cfg.clone();
         }
         let themes = self.themes.read().await.clone();
-        let is_lyrics_live = {
+        let (is_lyrics_live, live_content_kind) = {
             let mut snap = self.snapshot.write().await;
             snap.obs = new_cfg.obs.clone();
-            Self::sync_pres_visuals(&mut snap.presentation, &new_cfg);
+            snap.screens = new_cfg.screens.clone();
+            snap.stage.show_time = new_cfg.stage_monitor.show_time;
+            snap.stage.green_screen = new_cfg.stage_monitor.green_screen;
+            snap.stage.settings = new_cfg.stage_monitor.clone();
+            let for_lyrics = matches!(snap.presentation.mode, PresentationMode::Lyrics { .. });
+            let is_content_live = snap.presentation.is_live
+                && !snap.presentation.theme_only
+                && (for_lyrics || matches!(snap.presentation.mode, PresentationMode::Verse { .. }));
+            Self::sync_pres_visuals(&mut snap.presentation, &new_cfg, for_lyrics);
             if matches!(snap.presentation.mode, PresentationMode::Verse { .. }) {
                 if let Some(t) = themes.get(new_cfg.active_verse_theme) {
                     snap.presentation.theme = t.clone();
                 }
                 snap.presentation.revision += 1;
-                false
-            } else if matches!(snap.presentation.mode, PresentationMode::Lyrics { .. }) {
+                (false, is_content_live.then_some(false))
+            } else if for_lyrics {
                 if let Some(t) = themes.get(new_cfg.active_lyrics_theme) {
                     snap.presentation.theme = t.clone();
                 }
-                true
+                (true, is_content_live.then_some(true))
             } else {
                 snap.presentation.revision += 1;
-                false
+                (false, None)
             }
         };
         if is_lyrics_live {
             self.refresh_live_song_if_active(None).await?;
         } else {
             self.broadcast_snapshot().await;
+        }
+        if let Some(is_lyrics) = live_content_kind {
+            self.maybe_auto_open_presentation(&new_cfg, Some(is_lyrics))
+                .await;
         }
         Ok(())
     }
@@ -687,11 +865,11 @@ impl AppState {
                     snap.presentation.theme = t.clone();
                     snap.presentation.revision += 1;
                 }
-            } else if matches!(snap.presentation.mode, PresentationMode::Lyrics { .. }) {
-                if let Some(t) = new_themes.get(cfg.active_lyrics_theme).or_else(|| new_themes.first()) {
-                    snap.presentation.theme = t.clone();
-                    snap.presentation.revision += 1;
-                }
+            } else if matches!(snap.presentation.mode, PresentationMode::Lyrics { .. })
+                && let Some(t) = new_themes.get(cfg.active_lyrics_theme).or_else(|| new_themes.first())
+            {
+                snap.presentation.theme = t.clone();
+                snap.presentation.revision += 1;
             }
         }
         self.broadcast_snapshot().await;
@@ -937,10 +1115,10 @@ impl AppState {
             NativeWindowKind::Projector => {
                 let mon = override_mon
                     .or(cfg.screens.main_monitor_index)
-                    .or_else(|| if monitors.len() > 1 { Some(1) } else { Some(0) });
+                    .or(if monitors.len() > 1 { Some(1) } else { Some(0) });
                 let full = override_full
                     .or(cfg.screens.main_fullscreen)
-                    .unwrap_or_else(|| monitors.len() > 1);
+                    .unwrap_or(monitors.len() > 1);
                 (mon.and_then(clamp_mon), full)
             }
             NativeWindowKind::Stageview => {
@@ -951,7 +1129,7 @@ impl AppState {
             NativeWindowKind::Aux => {
                 let mon = override_mon
                     .or(cfg.screens.aux_monitor_index)
-                    .or_else(|| if monitors.len() > 1 { Some(1) } else { Some(0) });
+                    .or(if monitors.len() > 1 { Some(1) } else { Some(0) });
                 let full = override_full.unwrap_or(cfg.screens.aux_fullscreen);
                 (mon.and_then(clamp_mon), full)
             }
@@ -964,6 +1142,14 @@ impl AppState {
     }
 
     pub fn window_url(&self, kind: NativeWindowKind) -> String {
+        self.window_url_with_backend(kind, None)
+    }
+
+    pub fn window_url_with_backend(
+        &self,
+        kind: NativeWindowKind,
+        backend_url: Option<&str>,
+    ) -> String {
         let port = self.bound_port.load(Ordering::Relaxed);
         let path = match kind {
             NativeWindowKind::Projector => "projector",
@@ -972,7 +1158,11 @@ impl AppState {
             NativeWindowKind::Obs => "obs",
             NativeWindowKind::Remote => "remote",
         };
-        format!("http://127.0.0.1:{port}/{path}")
+        let base = format!("http://127.0.0.1:{port}/{path}");
+        match backend_url.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(b) => format!("{base}?backend={}", encode_query_component(b)),
+            None => base,
+        }
     }
 
     pub async fn request_open_window(
@@ -981,6 +1171,17 @@ impl AppState {
         override_mon: Option<usize>,
         override_full: Option<bool>,
     ) -> bool {
+        self.request_open_window_with_backend(kind, override_mon, override_full, None)
+            .await
+    }
+
+    pub async fn request_open_window_with_backend(
+        &self,
+        kind: NativeWindowKind,
+        override_mon: Option<usize>,
+        override_full: Option<bool>,
+        backend_url: Option<&str>,
+    ) -> bool {
         if !self.is_native_ui() {
             return false;
         }
@@ -988,7 +1189,7 @@ impl AppState {
         let monitors = self.monitors.read().await.clone();
         let (monitor_index, fullscreen) =
             Self::resolve_window_target(kind, &cfg, &monitors, override_mon, override_full);
-        let url = self.window_url(kind);
+        let url = self.window_url_with_backend(kind, backend_url);
         let _ = self.window_tx.send(WindowManagerCommand::Open {
             kind,
             monitor_index,
@@ -1012,20 +1213,41 @@ impl AppState {
         }
     }
 
-    async fn maybe_auto_open_presentation(&self, cfg: &AppConfig) {
+    async fn maybe_auto_open_presentation(&self, cfg: &AppConfig, is_lyrics: Option<bool>) {
         if !self.is_native_ui() || !cfg.screens.auto_open_on_present {
             return;
         }
-        if cfg.screens.main_screen_enable {
+        let main_allowed = cfg.screens.main_screen_enable
+            && match is_lyrics {
+                Some(true) => cfg.screens.main_song_enable,
+                Some(false) => cfg.screens.main_verse_enable,
+                None => true,
+            };
+        if main_allowed {
             let _ = self
                 .request_open_window(NativeWindowKind::Projector, None, None)
                 .await;
         }
-        if cfg.screens.stage_screen_enable {
+        let stage_allowed = cfg.screens.stage_screen_enable
+            && cfg.screens.stage_output_enable
+            && match is_lyrics {
+                Some(true) => cfg.screens.stage_song_enable,
+                Some(false) => cfg.screens.stage_verse_enable,
+                None => true,
+            };
+        if stage_allowed {
             let _ = self
                 .request_open_window(NativeWindowKind::Stageview, None, None)
                 .await;
         }
+    }
+
+    fn spawn_obs_scene_switch(obs: ObsSettings, scene_name: String) {
+        tokio::spawn(async move {
+            if let Err(err) = trigger_obs_scene(&obs, &scene_name).await {
+                tracing::warn!("OBS scene switch failed: {err}");
+            }
+        });
     }
 
     fn bg_asset_to_url(raw: &str) -> String {
@@ -1036,16 +1258,28 @@ impl AppState {
         }
     }
 
-    fn sync_pres_visuals(pres: &mut PresentationState, cfg: &AppConfig) {
-        pres.background_url = cfg
-            .background_asset
-            .as_deref()
-            .map(Self::bg_asset_to_url);
-        pres.is_video_background = cfg.is_video_background;
-        pres.shaded_background = cfg.shaded_background;
-        pres.layer_color = cfg.layer_color.clone();
-        pres.text1_color = cfg.text1_color.clone();
-        pres.text2_color = cfg.text2_color.clone();
+    fn sync_pres_visuals(pres: &mut PresentationState, cfg: &AppConfig, for_lyrics: bool) {
+        if for_lyrics && cfg.song_visuals_separate {
+            pres.background_url = cfg
+                .song_background_asset
+                .as_deref()
+                .map(Self::bg_asset_to_url);
+            pres.is_video_background = cfg.song_is_video_background;
+            pres.shaded_background = cfg.song_shaded_background;
+            pres.layer_color = cfg.song_layer_color.clone();
+            pres.text1_color = cfg.song_text1_color.clone();
+            pres.text2_color = cfg.song_text2_color.clone();
+        } else {
+            pres.background_url = cfg
+                .background_asset
+                .as_deref()
+                .map(Self::bg_asset_to_url);
+            pres.is_video_background = cfg.is_video_background;
+            pres.shaded_background = cfg.shaded_background;
+            pres.layer_color = cfg.layer_color.clone();
+            pres.text1_color = cfg.text1_color.clone();
+            pres.text2_color = cfg.text2_color.clone();
+        }
         pres.enable_transition = cfg.enable_transition;
         pres.show_date = cfg.show_date;
         pres.show_vv_logo = cfg.show_vv_logo;
@@ -1053,4 +1287,17 @@ impl AppState {
         pres.logo_line1 = cfg.logo_line1.clone();
         pres.logo_line2 = cfg.logo_line2.clone();
     }
+}
+
+pub fn encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
