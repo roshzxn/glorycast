@@ -20,6 +20,9 @@ export const DEFAULT_STAGE_MONITOR_SETTINGS: StageMonitorSettings = {
   max_font_size: 160,
   padding_px: 36,
   text_align: "center",
+  up_next_font_size: 36,
+  up_next_color: "#CBD5E1",
+  chord_font_size: 22,
 };
 
 export function normalizeStageMonitorSettings(
@@ -90,6 +93,24 @@ export function normalizeStageMonitorSettings(
       Math.min(120, Number(r.padding_px) || DEFAULT_STAGE_MONITOR_SETTINGS.padding_px)
     ),
     text_align: align,
+    up_next_font_size: Math.max(
+      16,
+      Math.min(
+        96,
+        Number(r.up_next_font_size) || DEFAULT_STAGE_MONITOR_SETTINGS.up_next_font_size!
+      )
+    ),
+    up_next_color:
+      typeof r.up_next_color === "string" && r.up_next_color.trim()
+        ? r.up_next_color.trim()
+        : DEFAULT_STAGE_MONITOR_SETTINGS.up_next_color,
+    chord_font_size: Math.max(
+      12,
+      Math.min(
+        48,
+        Number(r.chord_font_size) || DEFAULT_STAGE_MONITOR_SETTINGS.chord_font_size!
+      )
+    ),
   };
 }
 
@@ -205,9 +226,22 @@ export function StageMonitorRenderer({
   const showUpNextStrip = cfg.show_up_next && Boolean(currentPrimary || nextPrimary);
 
   const innerW = Math.max(80, safeW - pad * 2);
+  const upNextFontPx = Math.max(
+    10,
+    Math.round((cfg.up_next_font_size ?? 36) * (previewScale ?? Math.min(scale, 1.25)))
+  );
+  const chordFontPx = Math.max(
+    9,
+    Math.round((cfg.chord_font_size ?? 22) * (previewScale ?? Math.min(scale, 1.2)))
+  );
   const headerReserve = showHeaderStrip ? Math.max(24, Math.round(42 * scale)) : 0;
   const alertReserve = showAlert ? Math.max(28, Math.round(54 * scale)) : 0;
-  const upNextReserve = showUpNextStrip ? Math.max(36, Math.round(92 * scale)) : 0;
+  const upNextReserve = showUpNextStrip
+    ? Math.min(
+        Math.round(safeH * 0.36),
+        Math.max(40, Math.round(upNextFontPx * 2.75 + Math.max(18, Math.round(34 * scale))))
+      )
+    : 0;
   const gapsReserve =
     (showHeaderStrip ? 10 : 0) + (showAlert ? 10 : 0) + (showUpNextStrip ? 10 : 0);
   const availH = Math.max(
@@ -396,7 +430,7 @@ export function StageMonitorRenderer({
             </div>
             <div
               className="flex-1 overflow-y-auto space-y-1.5 font-mono leading-relaxed"
-              style={{ fontSize: `${Math.max(10, Math.round(18 * scale))}px` }}
+              style={{ fontSize: `${chordFontPx}px` }}
             >
               {chordLines.map((line, li) => (
                 <div key={li} className="min-h-[1.2rem] flex flex-wrap items-baseline gap-x-1">
@@ -413,21 +447,25 @@ export function StageMonitorRenderer({
         )}
       </div>
 
-      {/* Optional Up Next Footer (disabled by default to keep canvas clean) */}
+      {/* Optional Up Next Footer */}
       {showUpNextStrip && (
         <div
-          className="rounded-lg border border-white/10 bg-white/5 px-3 py-2 overflow-hidden shrink-0"
+          className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 overflow-hidden shrink-0 flex flex-col justify-center"
           style={{ height: upNextReserve }}
         >
           <div
-            className="uppercase tracking-wider text-emerald-400 font-semibold"
-            style={{ fontSize: `${Math.max(8, Math.round(11 * scale))}px` }}
+            className="uppercase tracking-wider text-emerald-400 font-bold mb-0.5"
+            style={{ fontSize: `${Math.max(8, Math.round(13 * scale))}px` }}
           >
             Up Next
           </div>
           <div
-            className="text-slate-300 whitespace-pre-wrap tamil-readable line-clamp-2"
-            style={{ fontSize: `${Math.max(10, Math.round(17 * scale))}px` }}
+            className="whitespace-pre-wrap tamil-readable leading-snug line-clamp-2"
+            style={{
+              fontSize: `${upNextFontPx}px`,
+              color: cfg.up_next_color || "#CBD5E1",
+              textAlign: cfg.text_align,
+            }}
           >
             {nextPrimary || "(End of selection)"}
           </div>

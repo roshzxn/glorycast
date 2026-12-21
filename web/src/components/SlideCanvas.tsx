@@ -266,8 +266,8 @@ export function SlideCanvas({
 
   const contentLayer = !presentation.theme_only ? (
     <div
-      key={presentation.revision}
-      className={`absolute inset-0 ${presentation.enable_transition ? "vv-crossfade" : ""}`}
+      key={interactivePreview ? "preview-content" : presentation.revision}
+      className={`absolute inset-0 ${!interactivePreview && presentation.enable_transition ? "vv-crossfade" : ""}`}
     >
       {refHeader && (
         <div

@@ -452,6 +452,139 @@ pub fn suggest_close_titles<'a>(query: &str, titles: &'a [String], max_dist: usi
     out
 }
 
+pub fn tamil_to_tanglish(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        let next = chars.get(i + 1).copied();
+        let next2 = chars.get(i + 2).copied();
+
+        // Special ligature ஸ்ரீ
+        if ch == 'ஸ' && next == Some('்') && next2 == Some('ர') && chars.get(i + 3) == Some(&'ீ') {
+            out.push_str("sri");
+            i += 4;
+            continue;
+        }
+        // Special ligature க்ஷ
+        if ch == 'க' && next == Some('்') && next2 == Some('ஷ') {
+            out.push_str("ksh");
+            if !matches!(
+                chars.get(i + 3).copied(),
+                Some('்' | 'ா' | 'ி' | 'ீ' | 'ு' | 'ൂ' | 'ெ' | 'ே' | 'ை' | 'ொ' | 'ோ' | 'ௌ')
+            ) {
+                out.push('a');
+            }
+            i += 3;
+            continue;
+        }
+
+        // Common doubled/nasalized Tamil consonant clusters
+        if next == Some('்') {
+            let cluster = match (ch, next2) {
+                ('ச', Some('ச')) => Some("chch"),
+                ('ஞ', Some('ச')) => Some("nj"),
+                ('ங', Some('க')) => Some("ng"),
+                ('ண', Some('ட')) => Some("nd"),
+                ('ந', Some('த')) => Some("nth"),
+                ('ம', Some('ப')) => Some("mb"),
+                ('ற', Some('ற')) => Some("ttr"),
+                ('ன', Some('ற')) => Some("ndr"),
+                ('ட', Some('ட')) => Some("tt"),
+                ('ப', Some('ப')) => Some("pp"),
+                ('த', Some('த')) => Some("thth"),
+                ('க', Some('க')) => Some("kk"),
+                _ => None,
+            };
+            if let Some(rep) = cluster {
+                out.push_str(rep);
+                let after = chars.get(i + 3).copied();
+                if !matches!(
+                    after,
+                    Some('்' | 'ா' | 'ி' | 'ீ' | 'ு' | 'ூ' | 'ெ' | 'ே' | 'ை' | 'ொ' | 'ோ' | 'ௌ')
+                ) {
+                    out.push('a');
+                }
+                i += 3;
+                continue;
+            }
+        }
+
+        let mapped_cons = match ch {
+            'க' => Some("k"),
+            'ங' => Some("ng"),
+            'ச' => Some("s"),
+            'ஞ' => Some("nj"),
+            'ட' => Some("d"),
+            'ண' => Some("n"),
+            'த' => Some("th"),
+            'ந' => Some("n"),
+            'ப' => Some("p"),
+            'ம' => Some("m"),
+            'ய' => Some("y"),
+            'ர' => Some("r"),
+            'ல' => Some("l"),
+            'வ' => Some("v"),
+            'ழ' => Some("zh"),
+            'ள' => Some("l"),
+            'ற' => Some("r"),
+            'ன' => Some("n"),
+            'ஜ' => Some("j"),
+            'ஷ' => Some("sh"),
+            'ஸ' => Some("s"),
+            'ஹ' => Some("h"),
+            _ => None,
+        };
+
+        if let Some(cons) = mapped_cons {
+            out.push_str(cons);
+            if !matches!(
+                next,
+                Some('்' | 'ா' | 'ி' | 'ீ' | 'ு' | 'ூ' | 'ெ' | 'ே' | 'ை' | 'ொ' | 'ோ' | 'ௌ')
+            ) {
+                out.push('a');
+            }
+            i += 1;
+            continue;
+        }
+
+        let vowel = match ch {
+            'அ' => "a",
+            'ஆ' | 'ா' => "aa",
+            'இ' | 'ி' => "i",
+            'ஈ' | 'ீ' => "ee",
+            'உ' | 'ு' => "u",
+            'ஊ' | 'ூ' => "oo",
+            'எ' | 'ெ' => "e",
+            'ஏ' | 'ே' => "ae",
+            'ஐ' | 'ை' => "ai",
+            'ஒ' | 'ொ' => "o",
+            'ஓ' | 'ோ' => "oo",
+            'ஔ' | 'ௌ' => "au",
+            '்' => "",
+            'ஃ' => "kh",
+            other => {
+                out.push(other);
+                i += 1;
+                continue;
+            }
+        };
+        out.push_str(vowel);
+        i += 1;
+    }
+    out
+}
+
+pub fn transliterate_to_latin(input: &str) -> String {
+    if input.chars().any(|c| ('\u{0B80}'..='\u{0BFF}').contains(&c)) {
+        tamil_to_tanglish(input)
+    } else {
+        malayalam_to_manglish(input)
+    }
+}
+
 pub fn malayalam_to_manglish(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 2);
     let chars: Vec<char> = input.chars().collect();
@@ -608,6 +741,14 @@ mod tests {
         assert_eq!(slides[5].primary, "Ch L1\nCh L2");
         assert_eq!(slides[6].stanza_label.as_deref(), Some("Chorus"));
         assert_eq!(slides[6].primary, "Ch L3");
+    }
+
+    #[test]
+    fn transliterates_tamil_to_tanglish() {
+        let res = tamil_to_tanglish("என் இயேசுவே");
+        assert_eq!(res, "en iyaesuvae");
+        assert_eq!(transliterate_to_latin("சந்தோஷம்"), "santhoosham");
+        assert_eq!(transliterate_to_latin("യേശു"), "yeshu");
     }
 
     #[test]

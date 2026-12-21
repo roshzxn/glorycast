@@ -17,12 +17,13 @@ use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 use vv_core::{
     AppConfig, AuxControlCmd, ChordRecord, MediaKind, NativeWindowKind, ObsSettings, ScheduleItem,
-    SongRecord, ThemePreset, VoiceSettings, WsClientCommand, WsServerEvent, malayalam_to_manglish,
-    parse_bible_ref, suggest_close_titles, transpose_chord_text,
+    SongRecord, ThemePreset, VoiceSettings, WsClientCommand, WsServerEvent, parse_bible_ref,
+    transliterate_to_latin, transpose_chord_text,
 };
 use vv_db::save_schedule;
 use vv_import::{
@@ -44,6 +45,7 @@ fn api_err(code: StatusCode, msg: impl ToString) -> (StatusCode, String) {
 pub fn build_router(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .route("/health", get(get_health))
+        .route("/bootstrap", get(get_bootstrap))
         .route("/state", get(get_state))
         .route("/config", put(put_config))
         .route("/themes", put(put_themes))
@@ -122,6 +124,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/fonts/{*path}", get(serve_font_file))
         .nest("/api", api)
         .fallback(get(spa_fallback))
+        .layer(CompressionLayer::new())
         .layer(CorsLayer::permissive())
         .with_state(state)
 }
@@ -146,7 +149,12 @@ async fn spa_fallback(
         && let Ok(resolved) = safe_join_canonical(&state.web_dist_dir, rel)
         && resolved.is_file()
     {
-        return serve_file_with_mime(&resolved);
+        let cache = if rel.starts_with("assets/") {
+            Some("public, max-age=31536000, immutable")
+        } else {
+            Some("public, max-age=3600")
+        };
+        return serve_file_with_mime(&resolved, cache);
     }
     serve_spa_index(&state.web_dist_dir)
 }
@@ -154,7 +162,10 @@ async fn spa_fallback(
 fn serve_spa_index(dist: &Path) -> Response {
     let index_path = dist.join("index.html");
     if let Ok(html) = fs::read_to_string(&index_path) {
-        return Html(html).into_response();
+        let mut resp = Html(html).into_response();
+        resp.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        return resp;
     }
     Html("<html><body style='font-family:sans-serif;padding:2rem'><h1>GloryCast Backend Running</h1><p>Frontend bundle (<code>web/dist/index.html</code>) not built yet. Run <code>cd web && npm run build</code>.</p></body></html>").into_response()
 }
@@ -173,7 +184,7 @@ pub fn safe_join_canonical(base: &Path, rel: &str) -> Result<PathBuf, StatusCode
     Ok(canon_target)
 }
 
-fn serve_file_with_mime(path: &Path) -> Response {
+fn serve_file_with_mime(path: &Path, cache_control: Option<&'static str>) -> Response {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -205,6 +216,10 @@ fn serve_file_with_mime(path: &Path) -> Response {
             let mut resp = Response::new(axum::body::Body::from(bytes));
             resp.headers_mut()
                 .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+            if let Some(cc) = cache_control {
+                resp.headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static(cc));
+            }
             resp
         }
         Err(_) => (StatusCode::NOT_FOUND, "File not found").into_response(),
@@ -216,7 +231,7 @@ async fn serve_background_file(
     AxumPath(rel): AxumPath<String>,
 ) -> Response {
     match safe_join_canonical(&state.paths.backgrounds_dir, &rel) {
-        Ok(p) => return serve_file_with_mime(&p),
+        Ok(p) => return serve_file_with_mime(&p, Some("public, max-age=86400")),
         Err(StatusCode::NOT_FOUND) => {}
         Err(code) => return (code, "Invalid asset path").into_response(),
     }
@@ -228,7 +243,7 @@ async fn serve_chord_file(
     AxumPath(rel): AxumPath<String>,
 ) -> Response {
     match safe_join_canonical(&state.paths.chord_diagrams_dir, &rel) {
-        Ok(p) => serve_file_with_mime(&p),
+        Ok(p) => serve_file_with_mime(&p, Some("public, max-age=86400")),
         Err(code) => (code, "Invalid chord diagram path").into_response(),
     }
 }
@@ -238,7 +253,7 @@ async fn serve_font_file(
     AxumPath(rel): AxumPath<String>,
 ) -> Response {
     match safe_join_canonical(&state.paths.fonts_dir, &rel) {
-        Ok(p) => serve_file_with_mime(&p),
+        Ok(p) => serve_file_with_mime(&p, Some("public, max-age=86400")),
         Err(code) => (code, "Invalid font path").into_response(),
     }
 }
@@ -353,29 +368,58 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>, role: String) {
     let (mut sender, mut receiver) = socket.split();
     let mut rx = state.tx.subscribe();
 
-    // Send immediate full snapshot
+    // Send immediate full snapshot + schedule so Phone Remote doesn't need an extra /api/state fetch
     {
         let snap = state.snapshot.read().await.clone();
-        if let Ok(json_str) = serde_json::to_string(&WsServerEvent::Snapshot(Box::new(snap))) {
-            let _ = sender.send(Message::Text(json_str.into())).await;
+        if let Ok(json_str) = serde_json::to_string(&WsServerEvent::Snapshot(Box::new(snap)))
+            && sender.send(Message::Text(json_str.into())).await.is_err()
+        {
+            return;
+        }
+        let sched = state.schedule.read().await.clone();
+        if let Ok(sched_json) =
+            serde_json::to_string(&WsServerEvent::ScheduleUpdated { schedule: sched })
+            && sender.send(Message::Text(sched_json.into())).await.is_err()
+        {
+            return;
         }
     }
 
+    let send_state = state.clone();
     let send_task = tokio::spawn(async move {
-        while let Ok(ev) = rx.recv().await {
-            if let Ok(json_str) = serde_json::to_string(&ev)
-                && sender.send(Message::Text(json_str.into())).await.is_err()
-            {
-                break;
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    if let Ok(json_str) = serde_json::to_string(&ev)
+                        && sender.send(Message::Text(json_str.into())).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    // Resync client with latest snapshot rather than dropping updates permanently
+                    let snap = send_state.snapshot.read().await.clone();
+                    if let Ok(json_str) =
+                        serde_json::to_string(&WsServerEvent::Snapshot(Box::new(snap)))
+                        && sender.send(Message::Text(json_str.into())).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
     });
 
     while let Some(Ok(msg)) = receiver.next().await {
-        if let Message::Text(txt) = msg
-            && let Ok(cmd) = serde_json::from_str::<WsClientCommand>(&txt)
-        {
-            dispatch_ws_command(&state, cmd, &role).await;
+        match msg {
+            Message::Text(txt) => {
+                if let Ok(cmd) = serde_json::from_str::<WsClientCommand>(&txt) {
+                    dispatch_ws_command(&state, cmd, &role).await;
+                }
+            }
+            Message::Close(_) => break,
+            _ => {}
         }
     }
     send_task.abort();
@@ -498,6 +542,53 @@ async fn get_health(State(state): State<Arc<AppState>>) -> ApiResult<Json<serde_
     })))
 }
 
+async fn get_bootstrap(State(state): State<Arc<AppState>>) -> ApiResult<Json<serde_json::Value>> {
+    let snap = state.snapshot.read().await.clone();
+    let config = state.config.read().await.clone();
+    let themes = state.themes.read().await.clone();
+    let schedule = state.schedule.read().await.clone();
+    let monitors = state.monitors.read().await.clone();
+    let bibles = state
+        .db
+        .list_bible_versions()
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let categories = state
+        .db
+        .list_song_categories()
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let backgrounds = collect_backgrounds_list(&state.paths.backgrounds_dir);
+    let fonts = collect_fonts_list(&state.paths.fonts_dir);
+    let port = state.bound_port.load(std::sync::atomic::Ordering::Relaxed);
+    let ip = local_ip_address::local_ip()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|_| "127.0.0.1".to_string());
+
+    Ok(Json(json!({
+        "snapshot": snap,
+        "config": config,
+        "themes": themes,
+        "schedule": schedule,
+        "native_ui": state.is_native_ui(),
+        "monitors": monitors,
+        "data_dir": state.paths.data_dir.display().to_string(),
+        "config_dir": state.paths.config_dir.display().to_string(),
+        "bibles": bibles,
+        "backgrounds": backgrounds,
+        "categories": categories,
+        "fonts": fonts,
+        "remote_basic": {
+            "lan_ip": ip,
+            "port": port,
+            "remote_url": format!("http://{ip}:{port}/remote"),
+            "obs_url": format!("http://{ip}:{port}/obs"),
+            "obs_local_url": format!("http://127.0.0.1:{port}/obs"),
+            "obs_verse_url": format!("http://127.0.0.1:{port}/obs?only=verse"),
+            "obs_song_url": format!("http://127.0.0.1:{port}/obs?only=song"),
+            "require_pin": config.remote.require_pin
+        }
+    })))
+}
+
 async fn get_state(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let snap = state.snapshot.read().await.clone();
     let config = state.config.read().await.clone();
@@ -583,7 +674,7 @@ async fn post_import_folder(
     Ok(Json(json!(report)))
 }
 
-async fn get_fonts_list(State(state): State<Arc<AppState>>) -> Json<Vec<String>> {
+fn collect_fonts_list(fonts_dir: &Path) -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
     for fam in [
         "Baloo Thambi",
@@ -606,7 +697,7 @@ async fn get_fonts_list(State(state): State<Arc<AppState>>) -> Json<Vec<String>>
     ] {
         names.insert(fam.to_string());
     }
-    for e in fs::read_dir(&state.paths.fonts_dir)
+    for e in fs::read_dir(fonts_dir)
         .ok()
         .into_iter()
         .flatten()
@@ -631,7 +722,11 @@ async fn get_fonts_list(State(state): State<Arc<AppState>>) -> Json<Vec<String>>
         };
         rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
     });
-    Json(out)
+    out
+}
+
+async fn get_fonts_list(State(state): State<Arc<AppState>>) -> Json<Vec<String>> {
+    Json(collect_fonts_list(&state.paths.fonts_dir))
 }
 
 // ---- Bible Handlers ----
@@ -922,16 +1017,10 @@ async fn get_song_suggest(
     State(state): State<Arc<AppState>>,
     Query(q): Query<RefQuery>,
 ) -> ApiResult<Json<Vec<String>>> {
-    let all = state
+    let suggestions = state
         .db
-        .list_songs(None, None, None, "title", 10000)
+        .suggest_song_titles(&q.q, 15)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let titles: Vec<String> = all.into_iter().map(|s| s.name).collect();
-    let suggestions = suggest_close_titles(&q.q, &titles, 3)
-        .into_iter()
-        .take(15)
-        .map(str::to_string)
-        .collect();
     Ok(Json(suggestions))
 }
 
@@ -941,7 +1030,7 @@ struct TextReq {
 }
 
 async fn post_transliterate(Json(body): Json<TextReq>) -> Json<serde_json::Value> {
-    Json(json!({ "text": malayalam_to_manglish(&body.text) }))
+    Json(json!({ "text": transliterate_to_latin(&body.text) }))
 }
 
 #[derive(Deserialize)]
@@ -1227,16 +1316,20 @@ async fn post_stage_transpose(
 
 // ---- Media & OBS ----
 
-async fn get_backgrounds(State(state): State<Arc<AppState>>) -> Json<Vec<String>> {
+fn collect_backgrounds_list(dir: &Path) -> Vec<String> {
     let mut set = std::collections::BTreeSet::new();
-    for e in fs::read_dir(&state.paths.backgrounds_dir).ok().into_iter().flatten().flatten() {
+    for e in fs::read_dir(dir).ok().into_iter().flatten().flatten() {
         if e.path().is_file()
             && let Some(name) = e.file_name().into_string().ok()
         {
             set.insert(name);
         }
     }
-    Json(set.into_iter().collect())
+    set.into_iter().collect()
+}
+
+async fn get_backgrounds(State(state): State<Arc<AppState>>) -> Json<Vec<String>> {
+    Json(collect_backgrounds_list(&state.paths.backgrounds_dir))
 }
 
 async fn delete_background(
@@ -1344,10 +1437,34 @@ struct RemoteInfoResponse {
     obs_verse_url: String,
     obs_song_url: String,
     require_pin: bool,
+    version1_id: i64,
     qr_svg: String,
 }
 
-async fn get_remote_info(State(state): State<Arc<AppState>>) -> ApiResult<Json<RemoteInfoResponse>> {
+fn deserialize_bool_flag<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "0" | "false" | "no" | "off" => Ok(false),
+        "1" | "true" | "yes" | "on" | "" => Ok(true),
+        other => Err(serde::de::Error::custom(format!(
+            "invalid boolean flag `{other}`"
+        ))),
+    }
+}
+
+#[derive(Deserialize)]
+struct RemoteInfoQuery {
+    #[serde(default = "d_true", deserialize_with = "deserialize_bool_flag")]
+    qr: bool,
+}
+
+async fn get_remote_info(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<RemoteInfoQuery>,
+) -> ApiResult<Json<RemoteInfoResponse>> {
     let cfg = state.config.read().await.clone();
     let ip = local_ip_address::local_ip()
         .map(|ip| ip.to_string())
@@ -1358,14 +1475,17 @@ async fn get_remote_info(State(state): State<Arc<AppState>>) -> ApiResult<Json<R
     let obs_local_url = format!("http://127.0.0.1:{port}/obs");
     let obs_verse_url = format!("http://127.0.0.1:{port}/obs?only=verse");
     let obs_song_url = format!("http://127.0.0.1:{port}/obs?only=song");
-    let code = qrcode::QrCode::new(remote_url.as_bytes())
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let qr_svg = code
-        .render::<qrcode::render::svg::Color>()
-        .min_dimensions(180, 180)
-        .dark_color(qrcode::render::svg::Color("#111827"))
-        .light_color(qrcode::render::svg::Color("#ffffff"))
-        .build();
+    let qr_svg = if q.qr {
+        let code = qrcode::QrCode::new(remote_url.as_bytes())
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        code.render::<qrcode::render::svg::Color>()
+            .min_dimensions(180, 180)
+            .dark_color(qrcode::render::svg::Color("#111827"))
+            .light_color(qrcode::render::svg::Color("#ffffff"))
+            .build()
+    } else {
+        String::new()
+    };
     Ok(Json(RemoteInfoResponse {
         lan_ip: ip,
         port,
@@ -1375,6 +1495,7 @@ async fn get_remote_info(State(state): State<Arc<AppState>>) -> ApiResult<Json<R
         obs_verse_url,
         obs_song_url,
         require_pin: cfg.remote.require_pin,
+        version1_id: cfg.version1_id,
         qr_svg,
     }))
 }
@@ -2198,5 +2319,78 @@ mod tests {
             }
             other => panic!("Expected ScheduleUpdated, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn bootstrap_suggest_and_tamil_transliterate_work() {
+        let state = test_state();
+        let app = build_router(state.clone());
+
+        let song = SongRecord {
+            id: 0,
+            name: "En Yesuve".to_string(),
+            title2: "என் இயேசுவே".to_string(),
+            category: "Tamil".to_string(),
+            subcat: "1".to_string(),
+            font: "Baloo Thambi".to_string(),
+            font2: "Cabin".to_string(),
+            lyrics: "என் இயேசுவே".to_string(),
+            lyrics2: String::new(),
+            slideseq: String::new(),
+            key: "C".to_string(),
+            tags: String::new(),
+            copy: String::new(),
+            notes: String::new(),
+            yvideo: String::new(),
+            bkgndfname: String::new(),
+            timestamp: String::new(),
+            rating: 0,
+            chordsavailable: false,
+            usagecount: 0,
+        };
+        state.db.upsert_song(&song).unwrap();
+
+        let boot_resp = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/bootstrap").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(boot_resp.status(), StatusCode::OK);
+        let boot_bytes = axum::body::to_bytes(boot_resp.into_body(), 65536).await.unwrap();
+        let boot_json: serde_json::Value = serde_json::from_slice(&boot_bytes).unwrap();
+        assert!(boot_json["bibles"].is_array());
+        assert!(boot_json["categories"].is_array());
+        assert!(boot_json["remote_basic"]["obs_local_url"].as_str().is_some());
+
+        let sug_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/songs/suggest?q=en%20yesu")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sug_resp.status(), StatusCode::OK);
+        let sug_bytes = axum::body::to_bytes(sug_resp.into_body(), 65536).await.unwrap();
+        let sug_json: Vec<String> = serde_json::from_slice(&sug_bytes).unwrap();
+        assert_eq!(sug_json, vec!["En Yesuve".to_string()]);
+
+        let tr_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/songs/transliterate")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"text":"என் இயேசுவே"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tr_resp.status(), StatusCode::OK);
+        let tr_bytes = axum::body::to_bytes(tr_resp.into_body(), 65536).await.unwrap();
+        let tr_json: serde_json::Value = serde_json::from_slice(&tr_bytes).unwrap();
+        assert_eq!(tr_json["text"].as_str().unwrap(), "en iyaesuvae");
     }
 }

@@ -722,6 +722,16 @@ pub enum WindowManagerCommand {
     },
 }
 
+fn d_up_next_font_size() -> u16 {
+    36
+}
+fn d_up_next_color() -> String {
+    "#CBD5E1".to_string()
+}
+fn d_chord_font_size() -> u16 {
+    22
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StageMonitorSettings {
@@ -739,6 +749,12 @@ pub struct StageMonitorSettings {
     pub max_font_size: u16,
     pub padding_px: u16,
     pub text_align: Justification,
+    #[serde(default = "d_up_next_font_size")]
+    pub up_next_font_size: u16,
+    #[serde(default = "d_up_next_color")]
+    pub up_next_color: String,
+    #[serde(default = "d_chord_font_size")]
+    pub chord_font_size: u16,
 }
 
 impl Default for StageMonitorSettings {
@@ -758,6 +774,9 @@ impl Default for StageMonitorSettings {
             max_font_size: 160,
             padding_px: 36,
             text_align: Justification::Center,
+            up_next_font_size: d_up_next_font_size(),
+            up_next_color: d_up_next_color(),
+            chord_font_size: d_chord_font_size(),
         }
     }
 }
@@ -767,6 +786,8 @@ impl StageMonitorSettings {
     pub fn normalize(&mut self) {
         self.max_font_size = self.max_font_size.clamp(48, 240);
         self.padding_px = self.padding_px.clamp(8, 120);
+        self.up_next_font_size = self.up_next_font_size.clamp(16, 96);
+        self.chord_font_size = self.chord_font_size.clamp(12, 48);
     }
 }
 

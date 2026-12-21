@@ -71,7 +71,7 @@ impl AppState {
             screens: config.screens.clone(),
         };
 
-        let (tx, _) = broadcast::channel(64);
+        let (tx, _) = broadcast::channel(256);
         let (window_tx, _) = broadcast::channel(32);
         let default_port = config.remote.port;
         Ok(Arc::new(Self {

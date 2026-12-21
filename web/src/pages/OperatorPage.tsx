@@ -1,20 +1,45 @@
-import React, { useEffect, useRef, useState } from "react";
-import {
-  BibleManageVersionModal,
-  BibleSelectVersionModal,
-  RelatedVersesModal,
-} from "../components/BibleModals";
-import { ChordsModal } from "../components/ChordsPanel";
-import { LyricsCustomizerPanel } from "../components/LyricsCustomizerPanel";
-import { ObsStudioModal } from "../components/ObsStudioModal";
+import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { ObsSubPagerBar, ObsSubPagerPills } from "../components/ObsSubPagerPills";
 import { ResponsiveSlideCanvas } from "../components/SlideCanvas";
-import { SongEditorModal } from "../components/SongEditorModal";
-import { StageMonitorCustomizer } from "../components/StageMonitorCustomizer";
 import { normalizeStageMonitorSettings } from "../components/StageMonitorRenderer";
-import { BackendConnectModal } from "../components/BackendConnectModal";
-import { ThemeBuilderModal } from "../components/ThemeBuilderModal";
-import { VoiceDetectionDock } from "../components/VoiceDetectionDock";
+
+const BibleManageVersionModal = lazy(() =>
+  import("../components/BibleModals").then((m) => ({ default: m.BibleManageVersionModal }))
+);
+const BibleSelectVersionModal = lazy(() =>
+  import("../components/BibleModals").then((m) => ({ default: m.BibleSelectVersionModal }))
+);
+const RelatedVersesModal = lazy(() =>
+  import("../components/BibleModals").then((m) => ({ default: m.RelatedVersesModal }))
+);
+const ChordsModal = lazy(() =>
+  import("../components/ChordsPanel").then((m) => ({ default: m.ChordsModal }))
+);
+const LyricsCustomizerPanel = lazy(() =>
+  import("../components/LyricsCustomizerPanel").then((m) => ({
+    default: m.LyricsCustomizerPanel,
+  }))
+);
+const ObsStudioModal = lazy(() =>
+  import("../components/ObsStudioModal").then((m) => ({ default: m.ObsStudioModal }))
+);
+const SongEditorModal = lazy(() =>
+  import("../components/SongEditorModal").then((m) => ({ default: m.SongEditorModal }))
+);
+const StageMonitorCustomizer = lazy(() =>
+  import("../components/StageMonitorCustomizer").then((m) => ({
+    default: m.StageMonitorCustomizer,
+  }))
+);
+const BackendConnectModal = lazy(() =>
+  import("../components/BackendConnectModal").then((m) => ({ default: m.BackendConnectModal }))
+);
+const ThemeBuilderModal = lazy(() =>
+  import("../components/ThemeBuilderModal").then((m) => ({ default: m.ThemeBuilderModal }))
+);
+const VoiceDetectionDock = lazy(() =>
+  import("../components/VoiceDetectionDock").then((m) => ({ default: m.VoiceDetectionDock }))
+);
 import { apiFetch, apiGet, apiJson } from "../lib/api";
 import {
   formatBackendLabel,
@@ -116,7 +141,7 @@ export function OperatorPage() {
     connected,
     voiceRms,
     sendCommand,
-  } = useLiveSocket("operator");
+  } = useLiveSocket("operator", "", true, true);
 
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [configCommitTick, setConfigCommitTick] = useState(0);
@@ -283,6 +308,44 @@ export function OperatorPage() {
   }
 
   async function refreshBootstrap() {
+    try {
+      const boot = await apiGet<{
+        snapshot: unknown;
+        config: AppConfig;
+        themes: ThemePreset[];
+        schedule: ScheduleItem[];
+        native_ui?: boolean;
+        monitors?: DisplayMonitorInfo[];
+        data_dir?: string | null;
+        bibles: BibleVersionMeta[];
+        backgrounds: string[];
+        categories: string[];
+        fonts?: string[];
+        remote_basic?: Omit<RemoteInfo, "qr_svg">;
+      }>("/api/bootstrap");
+      configRef.current = boot.config;
+      themesRef.current = boot.themes;
+      setConfig(boot.config);
+      setThemes(boot.themes);
+      setSchedule(boot.schedule);
+      setNativeUi(Boolean(boot.native_ui));
+      setMonitors(boot.monitors ?? []);
+      setDataDir(boot.data_dir ?? null);
+      setBibles(boot.bibles);
+      setBackgrounds(boot.backgrounds);
+      setCategories(boot.categories);
+      if (boot.remote_basic) {
+        setRemoteInfo((prev) => ({
+          ...boot.remote_basic!,
+          qr_svg: prev?.qr_svg ?? "",
+        }));
+      }
+      if (boot.fonts && boot.fonts.length > 0) setFontsList(boot.fonts);
+      return;
+    } catch {
+      // Fallback for older remote backends without /api/bootstrap
+    }
+
     const [st, bs, bgs, cats, ri, fl] = await Promise.all([
       apiGet<{
         snapshot: unknown;
@@ -313,6 +376,14 @@ export function OperatorPage() {
     setRemoteInfo(ri);
     if (fl.length > 0) setFontsList(fl);
   }
+
+  useEffect(() => {
+    if (!showRemoteModal) return;
+    if (remoteInfo?.qr_svg) return;
+    apiGet<RemoteInfo>("/api/remote/info")
+      .then(setRemoteInfo)
+      .catch(() => {});
+  }, [showRemoteModal, backendUrl, remoteInfo?.qr_svg]);
 
   useEffect(() => {
     setConfig(null);
@@ -1933,23 +2004,25 @@ export function OperatorPage() {
               {rightTab === "lyrics" && (
                 <div className="container-fluid">
                   {config && (
-                    <LyricsCustomizerPanel
-                      config={config}
-                      themes={themes}
-                      fonts={fontsList}
-                      backgrounds={backgrounds}
-                      expanded={showLyricsCustomizer}
-                      onToggleExpanded={() => setShowLyricsCustomizer((v) => !v)}
-                      onSaveConfig={saveConfig}
-                      onSaveThemes={saveThemesAndKeep}
-                      onOpenThemeBuilder={(themeIndex) =>
-                        setThemeBuilderCtx({
-                          open: true,
-                          themeIndex,
-                          sampleKind: "song",
-                        })
-                      }
-                    />
+                    <Suspense fallback={null}>
+                      <LyricsCustomizerPanel
+                        config={config}
+                        themes={themes}
+                        fonts={fontsList}
+                        backgrounds={backgrounds}
+                        expanded={showLyricsCustomizer}
+                        onToggleExpanded={() => setShowLyricsCustomizer((v) => !v)}
+                        onSaveConfig={saveConfig}
+                        onSaveThemes={saveThemesAndKeep}
+                        onOpenThemeBuilder={(themeIndex) =>
+                          setThemeBuilderCtx({
+                            open: true,
+                            themeIndex,
+                            sampleKind: "song",
+                          })
+                        }
+                      />
+                    </Suspense>
                   )}
                   {activeSong ? (
                     <>
@@ -3499,13 +3572,15 @@ export function OperatorPage() {
                             </button>
                           </div>
 
-                          <StageMonitorCustomizer
-                            config={config}
-                            snapshot={snapshot}
-                            themes={themes}
-                            fontsList={fontsList}
-                            onUpdateStageMonitor={updateStageMonitor}
-                          />
+                          <Suspense fallback={null}>
+                            <StageMonitorCustomizer
+                              config={config}
+                              snapshot={snapshot}
+                              themes={themes}
+                              fontsList={fontsList}
+                              onUpdateStageMonitor={updateStageMonitor}
+                            />
+                          </Suspense>
                         </div>
                       )}
                     </div>
@@ -4340,36 +4415,38 @@ export function OperatorPage() {
 
       {/* VOICE AI SONG & VERSE DETECTION DOCK */}
       {config && snapshot && (
-        <VoiceDetectionDock
-          voice={snapshot.voice}
-          voiceRms={voiceRms}
-          voiceConfig={config.voice}
-          onSaveVoiceConfig={async (nextVoice) => {
-            await saveConfig({ ...config, voice: nextVoice });
-          }}
-          onSendCommand={sendCommand}
-          onCandidateProjected={(candidate) => {
-            const isSong =
-              candidate.kind === "song" ||
-              candidate.match_kind === "song_title_match" ||
-              candidate.match_kind === "song_lyric_match";
-            if (isSong) {
-              setLeftTab("songs");
-              setRightTab("lyrics");
-              if (candidate.song_id) {
-                openSong(candidate.song_id, false).catch(() => {});
+        <Suspense fallback={null}>
+          <VoiceDetectionDock
+            voice={snapshot.voice}
+            voiceRms={voiceRms}
+            voiceConfig={config.voice}
+            onSaveVoiceConfig={async (nextVoice) => {
+              await saveConfig({ ...config, voice: nextVoice });
+            }}
+            onSendCommand={sendCommand}
+            onCandidateProjected={(candidate) => {
+              const isSong =
+                candidate.kind === "song" ||
+                candidate.match_kind === "song_title_match" ||
+                candidate.match_kind === "song_lyric_match";
+              if (isSong) {
+                setLeftTab("songs");
+                setRightTab("lyrics");
+                if (candidate.song_id) {
+                  openSong(candidate.song_id, false).catch(() => {});
+                }
+              } else {
+                setLeftTab("bible");
+                setRightTab("verses");
+                if (candidate.book > 0) {
+                  setSelBook(candidate.book);
+                  setSelChapter(candidate.chapter);
+                  setSelVerse(candidate.verse);
+                }
               }
-            } else {
-              setLeftTab("bible");
-              setRightTab("verses");
-              if (candidate.book > 0) {
-                setSelBook(candidate.book);
-                setSelChapter(candidate.chapter);
-                setSelVerse(candidate.verse);
-              }
-            }
-          }}
-        />
+            }}
+          />
+        </Suspense>
       )}
 
       {/* TOAST NOTIFICATION */}
@@ -4579,134 +4656,150 @@ export function OperatorPage() {
       )}
 
       {showObsStudio && config && (
-        <ObsStudioModal
-          obs={config.obs}
-          presentation={snapshot?.presentation ?? null}
-          fonts={fontsList}
-          obsUrl={
-            backendUrl
-              ? remoteInfo?.obs_url || `${backendUrl}/obs`
-              : remoteInfo?.obs_local_url ||
-                (remoteInfo ? `http://127.0.0.1:${remoteInfo.port}/obs` : `${window.location.origin}/obs`)
-          }
-          lanObsUrl={remoteInfo?.obs_url}
-          sampleSong={
-            activeSong
-              ? (() => {
-                  const previewSlide =
-                    activeSlides.find((s) => !s.is_title_slide) ?? activeSlides[0];
-                  return {
-                    title: activeSong.name,
-                    primary: previewSlide?.primary || decodeVvMarkupToText(activeSong.lyrics),
-                    secondary: previewSlide?.secondary ?? null,
-                    primary_font: activeSong.font,
-                    secondary_font: activeSong.font2 || null,
-                    copyright: activeSong.copy || undefined,
-                    stanza_label: previewSlide?.stanza_label ?? null,
-                  };
-                })()
-              : null
-          }
-          onSaveObs={saveObs}
-          onOpenObsWindow={() => openDisplayWindow("obs")}
-          onClose={() => setShowObsStudio(false)}
-        />
+        <Suspense fallback={null}>
+          <ObsStudioModal
+            obs={config.obs}
+            presentation={snapshot?.presentation ?? null}
+            fonts={fontsList}
+            obsUrl={
+              backendUrl
+                ? remoteInfo?.obs_url || `${backendUrl}/obs`
+                : remoteInfo?.obs_local_url ||
+                  (remoteInfo ? `http://127.0.0.1:${remoteInfo.port}/obs` : `${window.location.origin}/obs`)
+            }
+            lanObsUrl={remoteInfo?.obs_url}
+            sampleSong={
+              activeSong
+                ? (() => {
+                    const previewSlide =
+                      activeSlides.find((s) => !s.is_title_slide) ?? activeSlides[0];
+                    return {
+                      title: activeSong.name,
+                      primary: previewSlide?.primary || decodeVvMarkupToText(activeSong.lyrics),
+                      secondary: previewSlide?.secondary ?? null,
+                      primary_font: activeSong.font,
+                      secondary_font: activeSong.font2 || null,
+                      copyright: activeSong.copy || undefined,
+                      stanza_label: previewSlide?.stanza_label ?? null,
+                    };
+                  })()
+                : null
+            }
+            onSaveObs={saveObs}
+            onOpenObsWindow={() => openDisplayWindow("obs")}
+            onClose={() => setShowObsStudio(false)}
+          />
+        </Suspense>
       )}
 
       {themeBuilderCtx.open && (
-        <ThemeBuilderModal
-          themes={themes}
-          fonts={fontsList}
-          backgrounds={backgrounds}
-          backgroundUrl={
-            themeBuilderCtx.sampleKind === "song" && config?.song_visuals_separate
-              ? config.song_background_asset
-                ? resolveBackendUrl(`/media/backgrounds/${config.song_background_asset}`)
-                : undefined
-              : config?.background_asset
-                ? resolveBackendUrl(`/media/backgrounds/${config.background_asset}`)
-                : undefined
-          }
-          initialThemeIndex={themeBuilderCtx.themeIndex}
-          initialSampleKind={themeBuilderCtx.sampleKind}
-          sampleSong={
-            activeSong
-              ? (() => {
-                  const previewSlide =
-                    activeSlides.find((s) => !s.is_title_slide) ?? activeSlides[0];
-                  return {
-                    title: activeSong.name,
-                    primary: previewSlide?.primary || decodeVvMarkupToText(activeSong.lyrics),
-                    secondary: previewSlide?.secondary ?? null,
-                    primary_font: activeSong.font,
-                    secondary_font: activeSong.font2 || null,
-                  };
-                })()
-              : null
-          }
-          onSaveThemes={saveThemesAndKeep}
-          onClose={() => setThemeBuilderCtx((c) => ({ ...c, open: false }))}
-        />
+        <Suspense fallback={null}>
+          <ThemeBuilderModal
+            themes={themes}
+            fonts={fontsList}
+            backgrounds={backgrounds}
+            backgroundUrl={
+              themeBuilderCtx.sampleKind === "song" && config?.song_visuals_separate
+                ? config.song_background_asset
+                  ? resolveBackendUrl(`/media/backgrounds/${config.song_background_asset}`)
+                  : undefined
+                : config?.background_asset
+                  ? resolveBackendUrl(`/media/backgrounds/${config.background_asset}`)
+                  : undefined
+            }
+            initialThemeIndex={themeBuilderCtx.themeIndex}
+            initialSampleKind={themeBuilderCtx.sampleKind}
+            sampleSong={
+              activeSong
+                ? (() => {
+                    const previewSlide =
+                      activeSlides.find((s) => !s.is_title_slide) ?? activeSlides[0];
+                    return {
+                      title: activeSong.name,
+                      primary: previewSlide?.primary || decodeVvMarkupToText(activeSong.lyrics),
+                      secondary: previewSlide?.secondary ?? null,
+                      primary_font: activeSong.font,
+                      secondary_font: activeSong.font2 || null,
+                    };
+                  })()
+                : null
+            }
+            onSaveThemes={saveThemesAndKeep}
+            onClose={() => setThemeBuilderCtx((c) => ({ ...c, open: false }))}
+          />
+        </Suspense>
       )}
 
       {showSongEditor.open && (
-        <SongEditorModal
-          initialSong={showSongEditor.song}
-          categories={categories}
-          onSaved={async (id) => {
-            const [cats, list] = await Promise.all([
-              apiGet<string[]>("/api/songs/categories"),
-              apiGet<SongSummary[]>("/api/songs?limit=350"),
-            ]);
-            setCategories(cats);
-            setSongsList(list);
-            await openSong(id, false);
-            notify("Song saved");
-          }}
-          onClose={() => setShowSongEditor({ open: false, song: null })}
-        />
+        <Suspense fallback={null}>
+          <SongEditorModal
+            initialSong={showSongEditor.song}
+            categories={categories}
+            onSaved={async (id) => {
+              const [cats, list] = await Promise.all([
+                apiGet<string[]>("/api/songs/categories"),
+                apiGet<SongSummary[]>("/api/songs?limit=350"),
+              ]);
+              setCategories(cats);
+              setSongsList(list);
+              await openSong(id, false);
+              notify("Song saved");
+            }}
+            onClose={() => setShowSongEditor({ open: false, song: null })}
+          />
+        </Suspense>
       )}
 
       {showChordsModal && (
-        <ChordsModal activeSong={activeSong} onClose={() => setShowChordsModal(false)} />
+        <Suspense fallback={null}>
+          <ChordsModal activeSong={activeSong} onClose={() => setShowChordsModal(false)} />
+        </Suspense>
       )}
 
       {showBibleSelect && config && (
-        <BibleSelectVersionModal
-          config={config}
-          bibles={bibles}
-          onSaveConfig={saveConfig}
-          onClose={() => setShowBibleSelect(false)}
-        />
+        <Suspense fallback={null}>
+          <BibleSelectVersionModal
+            config={config}
+            bibles={bibles}
+            onSaveConfig={saveConfig}
+            onClose={() => setShowBibleSelect(false)}
+          />
+        </Suspense>
       )}
 
       {showBibleManage && (
-        <BibleManageVersionModal
-          bibles={bibles}
-          initialTab={bibleManageTab}
-          onChanged={refreshBootstrap}
-          onClose={() => setShowBibleManage(false)}
-        />
+        <Suspense fallback={null}>
+          <BibleManageVersionModal
+            bibles={bibles}
+            initialTab={bibleManageTab}
+            onChanged={refreshBootstrap}
+            onClose={() => setShowBibleManage(false)}
+          />
+        </Suspense>
       )}
 
       {relatedModal.open && (
-        <RelatedVersesModal
-          title={relatedModal.title}
-          items={relatedModal.items}
-          onSelectVerse={(b, c, v) => presentVerse(b, c, v)}
-          onClose={() => setRelatedModal({ open: false, title: "", items: [] })}
-        />
+        <Suspense fallback={null}>
+          <RelatedVersesModal
+            title={relatedModal.title}
+            items={relatedModal.items}
+            onSelectVerse={(b, c, v) => presentVerse(b, c, v)}
+            onClose={() => setRelatedModal({ open: false, title: "", items: [] })}
+          />
+        </Suspense>
       )}
 
       {showBackendModal && (
-        <BackendConnectModal
-          currentBackendUrl={backendUrl}
-          connected={connected}
-          onSwitched={(nextUrl) =>
-            notify(nextUrl ? `Switched backend to ${formatBackendLabel(nextUrl)}` : "Switched to Local PC backend")
-          }
-          onClose={() => setShowBackendModal(false)}
-        />
+        <Suspense fallback={null}>
+          <BackendConnectModal
+            currentBackendUrl={backendUrl}
+            connected={connected}
+            onSwitched={(nextUrl) =>
+              notify(nextUrl ? `Switched backend to ${formatBackendLabel(nextUrl)}` : "Switched to Local PC backend")
+            }
+            onClose={() => setShowBackendModal(false)}
+          />
+        </Suspense>
       )}
 
       {showAbout && (

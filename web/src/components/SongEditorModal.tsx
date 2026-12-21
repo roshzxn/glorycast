@@ -6,7 +6,11 @@ import {
   encodeSlidesToVvMarkup,
   extractSongMetadataFromLyrics,
   extractStanzaLabelFromSlide,
+  hasTamilScript,
+  resolveTanglishSongTitles,
   splitStanzasFromInput,
+  tamilToTanglish,
+  toTanglishTitleCase,
   type AutoSplitMode,
 } from "../lib/lyrics";
 import type { SongRecord } from "../types";
@@ -106,6 +110,9 @@ export function SongEditorModal({
     const force = Boolean(options.force);
     const sourceField = options.sourceField ?? "both";
     const meta = extractSongMetadataFromLyrics(rawPrimary, rawSecondary);
+    const tanglishTitles = resolveTanglishSongTitles(meta.title, meta.title2);
+    const resolvedTitle = tanglishTitles.title;
+    const resolvedTitle2 = tanglishTitles.title2;
 
     const primaryEmpty = !rawPrimary.trim();
     const secondaryEmpty = !rawSecondary.trim();
@@ -117,7 +124,7 @@ export function SongEditorModal({
           shouldClearTitle = true;
           autoTitleSourceRef.current = "none";
         }
-      } else if (meta.title && (force || !titleEditedManually)) {
+      } else if (resolvedTitle && (force || !titleEditedManually)) {
         if (
           force ||
           meta.titleSource === "header" ||
@@ -131,20 +138,21 @@ export function SongEditorModal({
 
     let shouldUpdateTitle2 = false;
     let shouldClearTitle2 = false;
-    if (sourceField !== "primary" || force || meta.title2Source === "header") {
-      if (secondaryEmpty && sourceField === "secondary" && !force) {
+    if (sourceField !== "primary" || force || meta.title2Source === "header" || hasTamilScript(meta.title)) {
+      if (secondaryEmpty && sourceField === "secondary" && !force && !hasTamilScript(meta.title)) {
         if (!title2EditedManually && autoTitle2SourceRef.current === "first_line") {
           shouldClearTitle2 = true;
           autoTitle2SourceRef.current = "none";
         }
-      } else if (meta.title2 && (force || !title2EditedManually)) {
+      } else if (resolvedTitle2 && (force || !title2EditedManually)) {
         if (
           force ||
           meta.title2Source === "header" ||
+          hasTamilScript(meta.title) ||
           autoTitle2SourceRef.current !== "header"
         ) {
           shouldUpdateTitle2 = true;
-          autoTitle2SourceRef.current = meta.title2Source;
+          autoTitle2SourceRef.current = hasTamilScript(meta.title) ? "header" : meta.title2Source;
         }
       }
     }
@@ -154,12 +162,12 @@ export function SongEditorModal({
       if (shouldClearTitle) {
         next.name = "";
       } else if (shouldUpdateTitle) {
-        next.name = meta.title;
+        next.name = resolvedTitle;
       }
       if (shouldClearTitle2) {
         next.title2 = "";
       } else if (shouldUpdateTitle2) {
-        next.title2 = meta.title2;
+        next.title2 = resolvedTitle2;
       }
       if (meta.songNumber && (force || !songNumEditedManually)) {
         next.subcat = meta.songNumber;
@@ -353,8 +361,18 @@ export function SongEditorModal({
         ? autoSplitLyricsToSlides(bulkSecondary, splitMode)
         : tabSecondary;
 
+    let finalName = form.name.trim();
+    let finalTitle2 = form.title2.trim();
+    if (isNewSong && hasTamilScript(finalName)) {
+      const conv = resolveTanglishSongTitles(finalName, finalTitle2);
+      finalName = conv.title;
+      if (!finalTitle2) finalTitle2 = conv.title2;
+    }
+
     const payload: SongRecord = {
       ...form,
+      name: finalName,
+      title2: finalTitle2,
       lyrics: encodeSlidesToVvMarkup(finalPrimary),
       lyrics2: encodeSlidesToVvMarkup(finalSecondary),
     };
@@ -404,17 +422,37 @@ export function SongEditorModal({
                       </span>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    id="se-redetect-title"
-                    aria-label="Auto-Detect Title"
-                    className="btn btn-link btn-sm p-0 text-decoration-none text-info text-nowrap"
-                    style={{ fontSize: "0.72rem" }}
-                    title="Auto-detect Title, Song #, Key, Author, and Font from lyrics"
-                    onClick={() => runMetadataExtraction(true)}
-                  >
-                    Re-Detect Title
-                  </button>
+                  <div className="d-flex align-items-center gap-2">
+                    {hasTamilScript(form.name) && (
+                      <button
+                        type="button"
+                        className="btn btn-link btn-sm p-0 text-decoration-none text-warning text-nowrap"
+                        style={{ fontSize: "0.72rem" }}
+                        title="Convert Tamil title to Tanglish"
+                        onClick={() => {
+                          const conv = resolveTanglishSongTitles(form.name, form.title2);
+                          setForm((prev) => ({
+                            ...prev,
+                            name: conv.title || toTanglishTitleCase(tamilToTanglish(prev.name)),
+                            title2: prev.title2.trim() || conv.title2,
+                          }));
+                        }}
+                      >
+                        Tanglish
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      id="se-redetect-title"
+                      aria-label="Auto-Detect Title"
+                      className="btn btn-link btn-sm p-0 text-decoration-none text-info text-nowrap"
+                      style={{ fontSize: "0.72rem" }}
+                      title="Auto-detect Title, Song #, Key, Author, and Font from lyrics"
+                      onClick={() => runMetadataExtraction(true)}
+                    >
+                      Re-Detect Title
+                    </button>
+                  </div>
                 </div>
                 <input
                   id="se-title"
@@ -603,7 +641,7 @@ export function SongEditorModal({
                   className="btn btn-outline-secondary btn-sm"
                   onClick={transliterateCurrent}
                 >
-                  Manglish -&gt; Malayalam
+                  Transliterate (Tamil/Mal -&gt; Latin)
                 </button>
                 <div className="form-check mb-0">
                   <input

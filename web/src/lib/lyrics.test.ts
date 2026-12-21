@@ -7,7 +7,9 @@ import {
   encodeSlidesToVvMarkup,
   extractSongMetadataFromLyrics,
   extractStanzaLabelFromSlide,
+  resolveTanglishSongTitles,
   splitStanzasFromInput,
+  tamilToTanglish,
 } from "./lyrics";
 
 describe("lyrics auto stanza splitting", () => {
@@ -103,5 +105,19 @@ describe("song metadata and stanza label extraction", () => {
     expect(extractStanzaLabelFromSlide("PALLAVI:\nTamil line")).toBe("Pallavi");
     expect(extractStanzaLabelFromSlide("2. Second verse line")).toBe("Verse 2");
     expect(extractStanzaLabelFromSlide("Just lyrics")).toBeNull();
+  });
+
+  it("converts Tamil song titles to Tanglish and keeps Tamil in title2", () => {
+    expect(tamilToTanglish("என் இயேசுவே")).toBe("en iyaesuvae");
+    expect(tamilToTanglish("சந்தோஷம்")).toBe("santhoosham");
+    const resolved = resolveTanglishSongTitles("என் இயேசுவே", "");
+    expect(resolved.title).toBe("En Iyaesuvae");
+    expect(resolved.title2).toBe("என் இயேசுவே");
+    const withLatinSecondary = resolveTanglishSongTitles(
+      "அற்புதர் இயேசு இரட்சகர்",
+      "Arpudhar Yesu Ratchagar"
+    );
+    expect(withLatinSecondary.title).toBe("Arpudhar Yesu Ratchagar");
+    expect(withLatinSecondary.title2).toBe("அற்புதர் இயேசு இரட்சகர்");
   });
 });

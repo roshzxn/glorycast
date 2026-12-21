@@ -460,6 +460,9 @@ export interface StageMonitorSettings {
   max_font_size: number;
   padding_px: number;
   text_align: Justification;
+  up_next_font_size?: number;
+  up_next_color?: string;
+  chord_font_size?: number;
 }
 
 export interface StageState {
@@ -525,6 +528,7 @@ export interface RemoteInfo {
   obs_verse_url?: string;
   obs_song_url?: string;
   require_pin: boolean;
+  version1_id?: number;
   qr_svg: string;
 }
 

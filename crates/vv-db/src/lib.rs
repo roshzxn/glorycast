@@ -23,6 +23,12 @@ impl LibraryDb {
         let conn = Connection::open(path.as_ref())
             .with_context(|| format!("failed to open sqlite db at {}", path.as_ref().display()))?;
         conn.execute_batch(include_str!("schema.sql"))?;
+        conn.execute_batch(
+            "PRAGMA synchronous = NORMAL;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -16000;
+             PRAGMA mmap_size = 67108864;",
+        )?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -736,6 +742,31 @@ impl LibraryDb {
 
     pub fn delete_chord(&self, id: i64) -> Result<usize> {
         self.with_conn(|conn| Ok(conn.execute("DELETE FROM chords WHERE id = ?1", params![id])?))
+    }
+
+    pub fn suggest_song_titles(&self, query: &str, limit: usize) -> Result<Vec<String>> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let max_out = limit.clamp(1, 50);
+        let candidates: Vec<String> = self.with_conn(|conn| {
+            let prefix_chars: String = q.chars().take(2).collect();
+            let like_pattern = format!("%{}%", escape_like(&prefix_chars));
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT name FROM songs
+                 WHERE name LIKE ?1 ESCAPE '\\' OR title2 LIKE ?1 ESCAPE '\\'
+                 ORDER BY usagecount DESC, name ASC LIMIT 250",
+            )?;
+            let rows = stmt.query_map(params![like_pattern], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        })?;
+        let suggestions = vv_core::suggest_close_titles(q, &candidates, 3)
+            .into_iter()
+            .take(max_out)
+            .map(str::to_string)
+            .collect();
+        Ok(suggestions)
     }
 
     pub fn stats(&self) -> Result<(i64, i64, i64, i64)> {

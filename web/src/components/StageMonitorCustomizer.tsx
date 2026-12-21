@@ -50,6 +50,7 @@ export function StageMonitorCustomizer({
             ref_text: "John 3:16",
             primary: "For God so loved the world, that he gave his only begotten Son.",
             secondary: "தேவன் தம்முடைய ஒரேபேறான குமாரனைத் தந்தருளினார்.",
+            primary_next: "That whosoever believeth in him should not perish, but have everlasting life.",
             primary_font: "Baloo Thambi",
             secondary_font: "Baloo Thambi",
             copyright: "",
@@ -248,10 +249,44 @@ export function StageMonitorCustomizer({
                 onChange={(e) => onUpdateStageMonitor({ padding_px: Number(e.target.value) })}
               />
             </div>
+            <div className="col-6">
+              <label htmlFor="op-stage-upnext-font" className="form-label mb-0 gc-tabular">
+                Up Next Font: {sm.up_next_font_size ?? 36}px
+              </label>
+              <input
+                id="op-stage-upnext-font"
+                type="range"
+                className="form-range"
+                min={16}
+                max={96}
+                step={2}
+                value={sm.up_next_font_size ?? 36}
+                onChange={(e) =>
+                  onUpdateStageMonitor({ up_next_font_size: Number(e.target.value) })
+                }
+              />
+            </div>
+            <div className="col-6">
+              <label htmlFor="op-stage-chord-font" className="form-label mb-0 gc-tabular">
+                Chords Font: {sm.chord_font_size ?? 22}px
+              </label>
+              <input
+                id="op-stage-chord-font"
+                type="range"
+                className="form-range"
+                min={12}
+                max={48}
+                step={2}
+                value={sm.chord_font_size ?? 22}
+                onChange={(e) =>
+                  onUpdateStageMonitor({ chord_font_size: Number(e.target.value) })
+                }
+              />
+            </div>
           </div>
 
           <div className="row g-2 align-items-end">
-            <div className="col-4">
+            <div className="col-3">
               <label htmlFor="op-stage-text-align" className="form-label mb-1">
                 Align
               </label>
@@ -286,7 +321,7 @@ export function StageMonitorCustomizer({
                 ))}
               </select>
             </div>
-            <div className="col-4 d-flex gap-1">
+            <div className="col-5 d-flex gap-1">
               <div className="flex-grow-1">
                 <label htmlFor="op-stage-bg-color" className="form-label mb-1">
                   BG
@@ -321,6 +356,18 @@ export function StageMonitorCustomizer({
                   className="form-control form-control-color form-control-sm w-100"
                   value={sm.secondary_color}
                   onChange={(e) => onUpdateStageMonitor({ secondary_color: e.target.value })}
+                />
+              </div>
+              <div className="flex-grow-1">
+                <label htmlFor="op-stage-upnext-color" className="form-label mb-1">
+                  Next
+                </label>
+                <input
+                  id="op-stage-upnext-color"
+                  type="color"
+                  className="form-control form-control-color form-control-sm w-100"
+                  value={sm.up_next_color ?? "#CBD5E1"}
+                  onChange={(e) => onUpdateStageMonitor({ up_next_color: e.target.value })}
                 />
               </div>
             </div>
