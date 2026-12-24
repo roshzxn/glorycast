@@ -1,3 +1,4 @@
+pub mod broadcast;
 pub mod legacy;
 pub mod obs;
 pub mod state;
@@ -119,9 +120,13 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/bible_present.html", get(root_or_legacy))
         .route("/fonts.css", get(get_dynamic_fonts_css))
         .route("/ws", get(ws_handler))
+        .route("/ws/broadcast", get(broadcast::ws_broadcast_handler))
         .route("/media/backgrounds/{*path}", get(serve_background_file))
         .route("/media/chords/{*path}", get(serve_chord_file))
         .route("/fonts/{*path}", get(serve_font_file))
+        .route("/uploads/logos/{*path}", get(broadcast::serve_uploaded_logo))
+        .route("/uploads/fonts/{*path}", get(broadcast::serve_uploaded_font))
+        .nest("/api/broadcast", broadcast::broadcast_api_router())
         .nest("/api", api)
         .fallback(get(spa_fallback))
         .layer(CompressionLayer::new())
@@ -253,9 +258,21 @@ async fn serve_font_file(
     AxumPath(rel): AxumPath<String>,
 ) -> Response {
     match safe_join_canonical(&state.paths.fonts_dir, &rel) {
-        Ok(p) => serve_file_with_mime(&p, Some("public, max-age=86400")),
-        Err(code) => (code, "Invalid font path").into_response(),
+        Ok(p) => return serve_file_with_mime(&p, Some("public, max-age=86400")),
+        Err(StatusCode::NOT_FOUND) => {}
+        Err(code) => return (code, "Invalid font path").into_response(),
     }
+    let bundled_fonts = state.web_dist_dir.join("fonts");
+    if let Ok(p) = safe_join_canonical(&bundled_fonts, &rel) {
+        return serve_file_with_mime(&p, Some("public, max-age=86400"));
+    }
+    if let Some(parent) = state.web_dist_dir.parent() {
+        let dev_fonts = parent.join("public/fonts");
+        if let Ok(p) = safe_join_canonical(&dev_fonts, &rel) {
+            return serve_file_with_mime(&p, Some("public, max-age=86400"));
+        }
+    }
+    (StatusCode::NOT_FOUND, "Font not found").into_response()
 }
 
 async fn get_dynamic_fonts_css(State(state): State<Arc<AppState>>) -> Response {
@@ -584,6 +601,8 @@ async fn get_bootstrap(State(state): State<Arc<AppState>>) -> ApiResult<Json<ser
             "obs_local_url": format!("http://127.0.0.1:{port}/obs"),
             "obs_verse_url": format!("http://127.0.0.1:{port}/obs?only=verse"),
             "obs_song_url": format!("http://127.0.0.1:{port}/obs?only=song"),
+            "overlay_url": format!("http://{ip}:{port}/overlay"),
+            "overlay_local_url": format!("http://127.0.0.1:{port}/overlay"),
             "require_pin": config.remote.require_pin
         }
     })))
@@ -1432,6 +1451,9 @@ struct RemoteInfoResponse {
     lan_ip: String,
     port: u16,
     remote_url: String,
+    operator_url: String,
+    broadcast_url: String,
+    overlay_url: String,
     obs_url: String,
     obs_local_url: String,
     obs_verse_url: String,
@@ -1459,6 +1481,8 @@ where
 struct RemoteInfoQuery {
     #[serde(default = "d_true", deserialize_with = "deserialize_bool_flag")]
     qr: bool,
+    #[serde(default)]
+    target: Option<String>,
 }
 
 async fn get_remote_info(
@@ -1471,12 +1495,24 @@ async fn get_remote_info(
         .unwrap_or_else(|_| "127.0.0.1".to_string());
     let port = state.bound_port.load(std::sync::atomic::Ordering::Relaxed);
     let remote_url = format!("http://{ip}:{port}/remote");
+    let operator_url = format!("http://{ip}:{port}/operator");
+    let broadcast_url = format!("http://{ip}:{port}/?mode=broadcast");
+    let overlay_url = format!("http://{ip}:{port}/overlay");
     let obs_url = format!("http://{ip}:{port}/obs");
     let obs_local_url = format!("http://127.0.0.1:{port}/obs");
     let obs_verse_url = format!("http://127.0.0.1:{port}/obs?only=verse");
     let obs_song_url = format!("http://127.0.0.1:{port}/obs?only=song");
+    let stageview_url = format!("http://{ip}:{port}/stageview");
+    let qr_target = match q.target.as_deref() {
+        Some("operator") => &operator_url,
+        Some("broadcast") => &broadcast_url,
+        Some("overlay") => &overlay_url,
+        Some("obs") => &obs_url,
+        Some("stageview") => &stageview_url,
+        _ => &remote_url,
+    };
     let qr_svg = if q.qr {
-        let code = qrcode::QrCode::new(remote_url.as_bytes())
+        let code = qrcode::QrCode::new(qr_target.as_bytes())
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         code.render::<qrcode::render::svg::Color>()
             .min_dimensions(180, 180)
@@ -1490,6 +1526,9 @@ async fn get_remote_info(
         lan_ip: ip,
         port,
         remote_url,
+        operator_url,
+        broadcast_url,
+        overlay_url,
         obs_url,
         obs_local_url,
         obs_verse_url,

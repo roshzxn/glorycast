@@ -8,6 +8,7 @@ export default defineConfig({
     proxy: {
       "/api": "http://127.0.0.1:50010",
       "/media": "http://127.0.0.1:50010",
+      "/uploads": "http://127.0.0.1:50010",
       "/fonts": "http://127.0.0.1:50010",
       "/fonts.css": "http://127.0.0.1:50010",
       "/ws": {

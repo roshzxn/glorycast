@@ -5,6 +5,7 @@ members = [
     "crates/vv-db",
     "crates/vv-import",
     "crates/vv-voice",
+    "crates/vv-broadcast",
     "crates/vv-server",
     "crates/vv-app",
 ]

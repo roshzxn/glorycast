@@ -14,6 +14,8 @@ pub struct AppPaths {
     pub backgrounds_dir: PathBuf,
     pub chord_diagrams_dir: PathBuf,
     pub fonts_dir: PathBuf,
+    pub broadcast_config_dir: PathBuf,
+    pub broadcast_data_dir: PathBuf,
 }
 
 impl AppPaths {
@@ -26,6 +28,8 @@ impl AppPaths {
             backgrounds_dir: data_dir.join("backgrounds"),
             chord_diagrams_dir: data_dir.join("chords"),
             fonts_dir: data_dir.join("fonts"),
+            broadcast_config_dir: config_dir.join("broadcast"),
+            broadcast_data_dir: data_dir.join("broadcast"),
             config_dir,
             data_dir,
         }
@@ -43,6 +47,8 @@ impl AppPaths {
             backgrounds_dir: data_dir.join("backgrounds"),
             chord_diagrams_dir: data_dir.join("chords"),
             fonts_dir: data_dir.join("fonts"),
+            broadcast_config_dir: config_dir.join("broadcast"),
+            broadcast_data_dir: data_dir.join("broadcast"),
             config_dir,
             data_dir,
         }
@@ -56,6 +62,8 @@ impl AppPaths {
             &self.chord_diagrams_dir.join("guitar"),
             &self.chord_diagrams_dir.join("piano"),
             &self.fonts_dir,
+            &self.broadcast_config_dir,
+            &self.broadcast_data_dir,
         ] {
             fs::create_dir_all(dir)
                 .with_context(|| format!("failed to create directory {}", dir.display()))?;

@@ -1,0 +1,15 @@
+[Unit]
+Description=GloryCast + Berachah Broadcast LAN Controller Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=HOME=%h
+WorkingDirectory=/home/bca/Projects/glorycast
+ExecStart=/home/bca/.local/bin/glorycast --no-open
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

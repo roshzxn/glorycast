@@ -25,8 +25,13 @@ import type {
 const LazyResponsiveSlideCanvas = lazy(() =>
   import("../components/SlideCanvas").then((m) => ({ default: m.ResponsiveSlideCanvas }))
 );
+const LazyRemoteBroadcastPanel = lazy(() =>
+  import("../components/RemoteBroadcastPanel").then((m) => ({
+    default: m.RemoteBroadcastPanel,
+  }))
+);
 
-type RemoteTab = "bible" | "songs" | "schedule" | "voice" | "tools";
+type RemoteTab = "bible" | "songs" | "schedule" | "voice" | "broadcast" | "tools";
 
 interface WakeLockSentinelLike {
   release: () => Promise<void>;
@@ -2033,17 +2038,17 @@ export function PhoneRemotePage() {
           />
         )}
 
-        {/* Tabs (BIBLE | SONGS | SCHEDULE | VOICE | TOOLS) */}
+        {/* Tabs (BIBLE | SONGS | SCHEDULE | VOICE | BROADCAST | TOOLS) */}
         <ul className="nav gc-nav-pills nav-fill mb-1" role="tablist">
-          {(["bible", "songs", "schedule", "voice", "tools"] as const).map((id) => (
+          {(["bible", "songs", "schedule", "voice", "broadcast", "tools"] as const).map((id) => (
             <li className="nav-item" key={id}>
               <button
                 type="button"
                 className={`nav-link text-uppercase px-1 ${tab === id ? "active" : ""}`}
-                style={{ fontSize: "0.72rem", touchAction: "manipulation" }}
+                style={{ fontSize: "0.68rem", touchAction: "manipulation" }}
                 onClick={() => setTab(id)}
               >
-                {id}
+                {id === "broadcast" ? "OBS" : id}
                 {id === "voice" && voice?.listening && (
                   <span className="ms-1 text-danger">●</span>
                 )}
@@ -2129,6 +2134,18 @@ export function PhoneRemotePage() {
               onAcceptCandidate={handleAcceptCandidate}
               onDismissCandidate={handleDismissCandidate}
             />
+          )}
+
+          {tab === "broadcast" && (
+            <Suspense
+              fallback={
+                <div className="p-3 text-center small text-body-secondary">
+                  Loading Broadcast Controls...
+                </div>
+              }
+            >
+              <LazyRemoteBroadcastPanel />
+            </Suspense>
           )}
 
           {tab === "tools" && (

@@ -40,6 +40,9 @@ const ThemeBuilderModal = lazy(() =>
 const VoiceDetectionDock = lazy(() =>
   import("../components/VoiceDetectionDock").then((m) => ({ default: m.VoiceDetectionDock }))
 );
+const BroadcastStudioApp = lazy(() =>
+  import("../broadcast/studio/StudioApp").then((m) => ({ default: m.StudioApp }))
+);
 import { apiFetch, apiGet, apiJson } from "../lib/api";
 import {
   formatBackendLabel,
@@ -107,6 +110,7 @@ const DEFAULT_SCREENS: ScreenSettings = {
 type LeftTab = "bible" | "songs";
 type RightTab = "verses" | "lyrics" | "search" | "schedule" | "media" | "screens";
 type MenuKey = "vv" | "edit" | "bible" | "song" | "help" | null;
+type WorkspaceMode = "scripture" | "broadcast";
 
 function inferMediaKind(filename: string): MediaKind {
   const lower = filename.toLowerCase();
@@ -165,8 +169,28 @@ export function OperatorPage() {
 
   const [leftTab, setLeftTab] = useState<LeftTab>("bible");
   const [rightTab, setRightTab] = useState<RightTab>("verses");
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(() => {
+    if (typeof window !== "undefined") {
+      const m = new URLSearchParams(window.location.search).get("mode");
+      if (m === "broadcast") return "broadcast";
+      if (window.sessionStorage.getItem("gc_workspace_mode") === "broadcast") {
+        return "broadcast";
+      }
+    }
+    return "scripture";
+  });
+  const workspaceModeRef = useRef<WorkspaceMode>(workspaceMode);
+  workspaceModeRef.current = workspaceMode;
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem("gc_workspace_mode", workspaceMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [workspaceMode]);
 
   // Bible Tab state
   const [refInput, setRefInput] = useState("");
@@ -225,9 +249,9 @@ export function OperatorPage() {
   const [openAccordion, setOpenAccordion] = useState<
     "main" | "stage" | "aux" | "obs" | "remote"
   >("main");
-  const [remotePreviewTarget, setRemotePreviewTarget] = useState<"remote" | "obs" | "stageview">(
-    "remote"
-  );
+  const [remotePreviewTarget, setRemotePreviewTarget] = useState<
+    "remote" | "broadcast" | "operator" | "overlay" | "obs" | "stageview"
+  >("remote");
 
   // Modals & Context Menu
   const [themeBuilderCtx, setThemeBuilderCtx] = useState<{
@@ -379,11 +403,10 @@ export function OperatorPage() {
 
   useEffect(() => {
     if (!showRemoteModal) return;
-    if (remoteInfo?.qr_svg) return;
-    apiGet<RemoteInfo>("/api/remote/info")
+    apiGet<RemoteInfo>(`/api/remote/info?qr=1&target=${encodeURIComponent(remotePreviewTarget)}`)
       .then(setRemoteInfo)
       .catch(() => {});
-  }, [showRemoteModal, backendUrl, remoteInfo?.qr_svg]);
+  }, [showRemoteModal, backendUrl, remotePreviewTarget]);
 
   useEffect(() => {
     setConfig(null);
@@ -425,6 +448,7 @@ export function OperatorPage() {
       const inInput =
         el &&
         (["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) || el.isContentEditable);
+      if (workspaceModeRef.current === "broadcast") return;
       if (inInput) return;
 
       if (e.key === "PageUp" || e.key === "ArrowLeft" || e.key === "ArrowUp") {
@@ -934,11 +958,17 @@ export function OperatorPage() {
   }
 
   const remoteTargetUrl = remoteInfo
-    ? remotePreviewTarget === "obs"
-      ? remoteInfo.obs_url
-      : remotePreviewTarget === "stageview"
-        ? `http://${remoteInfo.lan_ip}:${remoteInfo.port}/stageview`
-        : remoteInfo.remote_url
+    ? remotePreviewTarget === "broadcast"
+      ? remoteInfo.broadcast_url || `http://${remoteInfo.lan_ip}:${remoteInfo.port}/?mode=broadcast`
+      : remotePreviewTarget === "operator"
+        ? remoteInfo.operator_url || `http://${remoteInfo.lan_ip}:${remoteInfo.port}/operator`
+        : remotePreviewTarget === "overlay"
+          ? remoteInfo.overlay_url || `http://${remoteInfo.lan_ip}:${remoteInfo.port}/overlay`
+          : remotePreviewTarget === "obs"
+            ? remoteInfo.obs_url
+            : remotePreviewTarget === "stageview"
+              ? `http://${remoteInfo.lan_ip}:${remoteInfo.port}/stageview`
+              : remoteInfo.remote_url
     : "";
 
   const nextPrimaryPreview =
@@ -1225,6 +1255,31 @@ export function OperatorPage() {
               </div>
             </div>
 
+            <div className="gc-theme-switcher" role="group" aria-label="Workspace Studio Switcher">
+              <button
+                id="op-mode-scripture"
+                type="button"
+                onClick={() => setWorkspaceMode("scripture")}
+                aria-pressed={workspaceMode === "scripture"}
+                className={`gc-theme-pill ${workspaceMode === "scripture" ? "active" : ""}`}
+                title="Scripture & Worship Presentation Studio"
+              >
+                <i className="bi-book me-1" />
+                Scripture &amp; Worship
+              </button>
+              <button
+                id="op-mode-broadcast"
+                type="button"
+                onClick={() => setWorkspaceMode("broadcast")}
+                aria-pressed={workspaceMode === "broadcast"}
+                className={`gc-theme-pill ${workspaceMode === "broadcast" ? "active" : ""}`}
+                title="Berachah Broadcast Overlays (Ticker, Lower-Third, Contact, Banner)"
+              >
+                <i className="bi-broadcast me-1" />
+                Broadcast Overlays
+              </button>
+            </div>
+
             <div className="gc-pill-group" role="group" aria-label="Broadcast Transport Controls">
               <button
                 type="button"
@@ -1430,8 +1485,15 @@ export function OperatorPage() {
         </div>
       </header>
 
-      {/* MAIN TWO-COLUMN CONTAINER */}
-      <div className="container-fluid flex-grow-1 overflow-hidden py-2 px-2.5">
+      {/* MAIN WORKSPACE */}
+      {workspaceMode === "broadcast" ? (
+        <div className="flex-grow-1 overflow-auto min-h-0">
+          <Suspense fallback={<div className="p-4 text-body-secondary">Loading Broadcast Overlays Studio...</div>}>
+            <BroadcastStudioApp embedded />
+          </Suspense>
+        </div>
+      ) : (
+        <div className="container-fluid flex-grow-1 overflow-hidden py-2 px-2.5">
         <div className="row h-100 g-2">
           {/* LEFT COLUMN (365px .lefttabcss) */}
           <div className="col-12 col-lg-auto vv_mainlefttab lefttabcss d-flex flex-column h-100" style={{ width: "365px" }}>
@@ -4412,6 +4474,7 @@ export function OperatorPage() {
           )}
         </div>
       </div>
+      )}
 
       {/* VOICE AI SONG & VERSE DETECTION DOCK */}
       {config && snapshot && (
@@ -4592,12 +4655,23 @@ export function OperatorPage() {
                         className="form-select form-select-sm mb-2"
                         value={remotePreviewTarget}
                         onChange={(e) =>
-                          setRemotePreviewTarget(e.target.value as "remote" | "obs" | "stageview")
+                          setRemotePreviewTarget(
+                            e.target.value as
+                              | "remote"
+                              | "broadcast"
+                              | "operator"
+                              | "overlay"
+                              | "obs"
+                              | "stageview"
+                          )
                         }
                       >
-                        <option value="remote">Phone Remote Control</option>
-                        <option value="obs">OBS Lower Third / Overlay</option>
-                        <option value="stageview">Stageview</option>
+                        <option value="remote">Phone Remote Control (/remote)</option>
+                        <option value="broadcast">Broadcast Overlays LAN Studio</option>
+                        <option value="operator">Full Studio Console (/operator)</option>
+                        <option value="overlay">Berachah Master Overlay (/overlay)</option>
+                        <option value="obs">OBS Lower Third (/obs)</option>
+                        <option value="stageview">Stageview (/stageview)</option>
                       </select>
                       <div className="bg-white p-2 rounded d-inline-block">
                         <img
@@ -4637,7 +4711,17 @@ export function OperatorPage() {
               <div className="modal-footer">
                 <button
                   type="button"
-                  onClick={() => openDisplayWindow(remotePreviewTarget)}
+                  onClick={() => {
+                    if (
+                      remotePreviewTarget === "remote" ||
+                      remotePreviewTarget === "obs" ||
+                      remotePreviewTarget === "stageview"
+                    ) {
+                      openDisplayWindow(remotePreviewTarget);
+                    } else if (remoteTargetUrl) {
+                      window.open(remoteTargetUrl, "_blank", "noopener,noreferrer");
+                    }
+                  }}
                   className="btn btn-primary btn-sm"
                 >
                   OPEN
@@ -4687,6 +4771,10 @@ export function OperatorPage() {
             }
             onSaveObs={saveObs}
             onOpenObsWindow={() => openDisplayWindow("obs")}
+            onOpenBroadcastStudio={() => {
+              setShowObsStudio(false);
+              setWorkspaceMode("broadcast");
+            }}
             onClose={() => setShowObsStudio(false)}
           />
         </Suspense>

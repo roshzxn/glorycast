@@ -1,9 +1,11 @@
 #[cfg(target_os = "linux")]
 mod native_window;
 
-use std::net::SocketAddr;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::Result;
 #[cfg(target_os = "linux")]
@@ -162,6 +164,27 @@ fn open_browser_app(port: u16, open_displays: bool, backend_url: Option<&str>) {
     }
 }
 
+fn local_server_is_healthy(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(600)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+    if stream
+        .write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut buf = [0u8; 256];
+    let Ok(n) = stream.read(&mut buf) else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&buf[..n]);
+    head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -240,13 +263,45 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?;
 
-    let (port, listener) = rt.block_on(async {
+    let (port, listener_opt) = rt.block_on(async {
         let port = port_override.unwrap_or(state.config.read().await.remote.port);
         state.set_bound_port(port);
         let addr = SocketAddr::from(([0, 0, 0, 0], port));
-        let listener = tokio::net::TcpListener::bind(addr).await?;
-        Ok::<_, anyhow::Error>((port, listener))
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(listener) => Ok::<_, anyhow::Error>((port, Some(listener))),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AddrInUse
+                    && local_server_is_healthy(port) =>
+            {
+                Ok((port, None))
+            }
+            Err(e) => Err(e.into()),
+        }
     })?;
+
+    let Some(listener) = listener_opt else {
+        tracing::info!(
+            "GloryCast is already serving on http://127.0.0.1:{port}; attaching client"
+        );
+        if no_open {
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(host) = NativeWindowHost::try_init() {
+            let (_cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+            host.run(
+                with_backend_query(
+                    format!("http://127.0.0.1:{port}/operator"),
+                    backend_override.as_deref(),
+                ),
+                None,
+                cmd_rx,
+            );
+            return Ok(());
+        }
+        open_browser_app(port, open_displays, backend_override.as_deref());
+        return Ok(());
+    };
 
     let lan_ip = local_ip_address::local_ip()
         .map(|ip| ip.to_string())
@@ -260,6 +315,7 @@ fn main() -> Result<()> {
     tracing::info!("  Monitor View     : http://127.0.0.1:{port}/stageview");
     tracing::info!("  AUX Display      : http://127.0.0.1:{port}/aux");
     tracing::info!("  OBS Overlay      : http://{lan_ip}:{port}/obs");
+    tracing::info!("  Broadcast Master : http://127.0.0.1:{port}/overlay");
     tracing::info!("  Phone Remote     : http://{lan_ip}:{port}/remote");
 
     #[cfg(target_os = "linux")]
