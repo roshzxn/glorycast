@@ -13,12 +13,47 @@ use vv_core::BOOKS;
 use vv_db::LibraryDb;
 use zip::ZipArchive;
 
-const VERSEVIEW_PAGE_URL: &str = "https://verseview.com/bible-database";
-const VERSEVIEW_DB_BASE: &str = "https://www.verseview.com/downloads/bibledb/";
+const GITHUB_BIBLES_RAW_BASE: &str =
+    "https://raw.githubusercontent.com/roshzxn/glorycast/feat/berachah-obs-studio/assets/bibles/";
+const GITHUB_BIBLES_REPO_URL: &str =
+    "https://github.com/roshzxn/glorycast/tree/feat/berachah-obs-studio/assets/bibles";
 const MAX_BIBLE_BYTES: usize = 80 * 1024 * 1024;
 
-static SCRIPT_SRC_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"src=["']([^"']*index[^"']*\.js)["']"#).unwrap());
+#[derive(Debug, Clone, Deserialize)]
+struct BundledCatalogEntry {
+    id: String,
+    language: String,
+    name: String,
+    filename: String,
+    #[serde(default = "default_sqlite_fmt")]
+    format: String,
+    #[serde(default)]
+    license_note: String,
+    #[serde(default)]
+    recommended_font: String,
+}
+
+fn default_sqlite_fmt() -> String {
+    "sqlite_db".to_string()
+}
+
+pub fn find_bundled_bibles_dir() -> Option<PathBuf> {
+    let mut candidates = vec![
+        PathBuf::from("assets/bibles"),
+        PathBuf::from("../assets/bibles"),
+    ];
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors() {
+            candidates.push(ancestor.join("assets/bibles"));
+            candidates.push(ancestor.join("share/glorycast/assets/bibles"));
+        }
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/bibles"));
+    candidates
+        .into_iter()
+        .find(|p| p.join("catalog.json").is_file() || p.join("kjv.db").is_file())
+}
+
 static LANG_BLOCK_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"language\s*:\s*"([^"]+)"\s*,\s*bibles\s*:\s*\[([^\]]*)\]"#).unwrap()
 });
@@ -146,7 +181,7 @@ pub fn parse_verseview_catalog_js(bundle_js: &str) -> Vec<OnlineBibleCatalogItem
             {
                 rel_or_url.to_string()
             } else {
-                format!("{VERSEVIEW_DB_BASE}{}", rel_or_url.trim_start_matches('/'))
+                format!("https://www.verseview.com/downloads/bibledb/{}", rel_or_url.trim_start_matches('/'))
             };
             out.push(make_catalog_item(language, name, &full_url));
         }
@@ -154,92 +189,143 @@ pub fn parse_verseview_catalog_js(bundle_js: &str) -> Vec<OnlineBibleCatalogItem
     out
 }
 
-pub fn curated_fallback_catalog() -> Vec<OnlineBibleCatalogItem> {
-    let entries: &[(&str, &str, &str)] = &[
-        ("English", "King James Version (Open XML)", "https://raw.githubusercontent.com/sajeevavahini/bibles/main/King%20James%20Version%20(1769).xml"),
-        ("English", "American Standard Version (Open XML)", "https://raw.githubusercontent.com/sajeevavahini/bibles/main/American%20Standard%20Version%20(1901).xml"),
-        ("English", "King James Version (SQLite)", "https://www.verseview.com/downloads/bibledb/kjv.db"),
-        ("English", "Updated King James Version", "https://www.verseview.com/downloads/bibledb/english_ukjv.db"),
-        ("English", "American King James Version", "https://www.verseview.com/downloads/bibledb/english_akjv.db"),
-        ("Tamil", "Tamil BSI", "https://www.verseview.com/downloads/bibledb/tamil.db"),
-        ("Malayalam", "Malayalam BSI Unicode", "https://www.verseview.com/downloads/bibledb/municode_12.db"),
-        ("Hindi", "Hindi BSI", "https://www.verseview.com/downloads/bibledb/hindi_unicode.db"),
-        ("Telugu", "Telugu BSI", "https://www.verseview.com/downloads/bibledb/telugu.db"),
-        ("Kannada", "Kannada WBTC", "https://www.verseview.com/downloads/bibledb/kannada_wbtc.db"),
-        ("Marathi", "Marathi Bible", "https://www.verseview.com/downloads/bibledb/Marathi_Bible.zip"),
-        ("Bengali", "Bengali Bible", "https://www.verseview.com/downloads/bibledb/bengali.db"),
-        ("Spanish", "La Biblia de las Americas", "https://www.verseview.com/downloads/bibledb/lbla.db"),
-        ("Spanish", "Reina - Valera 1960", "https://www.verseview.com/downloads/bibledb/spanish_reina.db"),
-        ("French", "French Louis Segond", "https://www.verseview.com/downloads/bibledb/lsg_french.db"),
-        ("German", "German Luther", "https://www.verseview.com/downloads/bibledb/german_luther.db"),
-        ("Arabic", "Arabic Smith Van Dyke", "https://www.verseview.com/downloads/bibledb/arabic.db"),
-        ("Greek", "Greek Bible", "https://www.verseview.com/downloads/bibledb/greek.db"),
-        ("Russian", "Russian Synodal", "https://www.verseview.com/downloads/bibledb/rus_synodal.db"),
-    ];
+fn entries_to_catalog_items(entries: Vec<BundledCatalogEntry>) -> Vec<OnlineBibleCatalogItem> {
     entries
-        .iter()
-        .map(|(lang, name, url)| make_catalog_item(lang, name, url))
+        .into_iter()
+        .map(|e| {
+            let url = format!("{GITHUB_BIBLES_RAW_BASE}{}", e.filename.trim_start_matches('/'));
+            OnlineBibleCatalogItem {
+                id: e.id,
+                language: e.language.clone(),
+                name: e.name.clone(),
+                url,
+                format: e.format,
+                license_note: if e.license_note.is_empty() {
+                    "GitHub Bundled Bible Database".to_string()
+                } else {
+                    e.license_note
+                },
+                recommended_font: if e.recommended_font.is_empty() {
+                    recommend_font_for_language(&e.language, &e.name)
+                } else {
+                    e.recommended_font
+                },
+            }
+        })
         .collect()
 }
 
-/// Fetches live Bible database catalog from `https://verseview.com/bible-database`,
-/// appending open XML Bible mirrors and falling back gracefully if offline.
-pub async fn fetch_verseview_bible_catalog() -> OnlineBibleCatalogResponse {
-    let open_xml_extras = [
-        make_catalog_item(
-            "English",
-            "King James Version (Open Zefania XML)",
-            "https://raw.githubusercontent.com/sajeevavahini/bibles/main/King%20James%20Version%20(1769).xml",
-        ),
-        make_catalog_item(
-            "English",
-            "American Standard Version (Open Zefania XML)",
-            "https://raw.githubusercontent.com/sajeevavahini/bibles/main/American%20Standard%20Version%20(1901).xml",
-        ),
+pub fn curated_fallback_catalog() -> Vec<OnlineBibleCatalogItem> {
+    let entries: &[(&str, &str, &str, &str, &str)] = &[
+        ("English", "English (KJV)", "kjv.db", "Public Domain", "Cabin"),
+        ("Tamil", "Tamil (BSI)", "tamil.db", "Bible Society of India (BSI)", "Baloo Thambi 2"),
+        ("Malayalam", "Malayalam (BSI)", "municode.db", "Bible Society of India (BSI)", "Baloo Chettan"),
+        ("Hindi", "Hindi (BSI)", "hindi_unicode.db", "Bible Society of India (BSI)", "Noto Sans Devanagari"),
+        ("Telugu", "Telugu (BSI)", "telugu.db", "Bible Society of India (BSI)", "Baloo Tammudu"),
+        ("Spanish", "Spanish LBLA", "lbla.db", "Lockman Foundation", "Cabin"),
     ];
+    entries
+        .iter()
+        .map(|(lang, name, fname, lic, font)| OnlineBibleCatalogItem {
+            id: format!("{}_{}", lang.to_ascii_lowercase(), fname.replace('.', "_")),
+            language: (*lang).to_string(),
+            name: (*name).to_string(),
+            url: format!("{GITHUB_BIBLES_RAW_BASE}{fname}"),
+            format: "sqlite_db".to_string(),
+            license_note: (*lic).to_string(),
+            recommended_font: (*font).to_string(),
+        })
+        .collect()
+}
 
-    let client = reqwest::Client::builder()
+/// Loads the Bible database catalog directly from bundled `assets/bibles/catalog.json`
+/// or the GloryCast GitHub repository (`assets/bibles/catalog.json`), without external redirects.
+pub async fn fetch_verseview_bible_catalog() -> OnlineBibleCatalogResponse {
+    if let Some(dir) = find_bundled_bibles_dir()
+        && let Ok(raw) = fs::read_to_string(dir.join("catalog.json"))
+        && let Ok(entries) = serde_json::from_str::<Vec<BundledCatalogEntry>>(&raw)
+        && !entries.is_empty()
+    {
+        return OnlineBibleCatalogResponse {
+            source: "bundled".to_string(),
+            source_url: GITHUB_BIBLES_REPO_URL.to_string(),
+            items: entries_to_catalog_items(entries),
+        };
+    }
+
+    let catalog_url = format!("{GITHUB_BIBLES_RAW_BASE}catalog.json");
+    if let Ok(cli) = reqwest::Client::builder()
         .timeout(Duration::from_secs(12))
         .user_agent("GloryCast/0.2")
-        .build();
-
-    if let Ok(cli) = client
-        && let Ok(html_resp) = cli.get(VERSEVIEW_PAGE_URL).send().await
-        && html_resp.status().is_success()
-        && let Ok(html) = html_resp.text().await
-        && let Some(cap) = SCRIPT_SRC_RE.captures(&html)
+        .build()
+        && let Ok(resp) = cli.get(&catalog_url).send().await
+        && resp.status().is_success()
+        && let Ok(entries) = resp.json::<Vec<BundledCatalogEntry>>().await
+        && !entries.is_empty()
     {
-        let script_rel = cap.get(1).map(|m| m.as_str()).unwrap_or("");
-        let script_url = if script_rel.starts_with("http") {
-            script_rel.to_string()
-        } else {
-            format!("https://verseview.com/{}", script_rel.trim_start_matches('/'))
+        return OnlineBibleCatalogResponse {
+            source: "github".to_string(),
+            source_url: GITHUB_BIBLES_REPO_URL.to_string(),
+            items: entries_to_catalog_items(entries),
         };
-        if let Ok(js_resp) = cli.get(&script_url).send().await
-            && js_resp.status().is_success()
-            && let Ok(js) = js_resp.text().await
-        {
-            let mut items = parse_verseview_catalog_js(&js);
-            if !items.is_empty() {
-                for extra in open_xml_extras {
-                    if !items.iter().any(|x| x.url == extra.url) {
-                        items.push(extra);
-                    }
-                }
-                return OnlineBibleCatalogResponse {
-                    source: "live".to_string(),
-                    source_url: VERSEVIEW_PAGE_URL.to_string(),
-                    items,
-                };
+    }
+
+    OnlineBibleCatalogResponse {
+        source: "github".to_string(),
+        source_url: GITHUB_BIBLES_REPO_URL.to_string(),
+        items: curated_fallback_catalog(),
+    }
+}
+
+/// Auto-imports bundled Bible `.db` files from `assets/bibles/` if the library has 0 Bibles.
+pub fn import_bundled_bibles_if_empty(db: &LibraryDb) -> Result<usize> {
+    if !db.list_bible_versions()?.is_empty() {
+        return Ok(0);
+    }
+    let Some(dir) = find_bundled_bibles_dir() else {
+        return Ok(0);
+    };
+
+    let mut ordered_files: Vec<(PathBuf, Option<String>)> = Vec::new();
+    if let Ok(raw) = fs::read_to_string(dir.join("catalog.json"))
+        && let Ok(entries) = serde_json::from_str::<Vec<BundledCatalogEntry>>(&raw)
+    {
+        for e in entries {
+            let p = dir.join(&e.filename);
+            if p.is_file() {
+                ordered_files.push((p, Some(e.name)));
             }
         }
     }
 
-    OnlineBibleCatalogResponse {
-        source: "cached".to_string(),
-        source_url: VERSEVIEW_PAGE_URL.to_string(),
-        items: curated_fallback_catalog(),
+    if ordered_files.is_empty()
+        && let Ok(rd) = fs::read_dir(&dir)
+    {
+        let mut paths: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|x| x.to_str())
+                        .map(|x| x.eq_ignore_ascii_case("db"))
+                        .unwrap_or(false)
+            })
+            .collect();
+        paths.sort();
+        for p in paths {
+            ordered_files.push((p, None));
+        }
     }
+
+    let mut imported = 0usize;
+    for (path, name_hint) in ordered_files {
+        let slug = path.file_name().and_then(|s| s.to_str());
+        if import_verseview_db_file(db, &path, name_hint.as_deref(), slug).is_ok() {
+            imported += 1;
+        }
+    }
+    Ok(imported)
 }
 
 /// Parses CSV-quoted 66-book names stored inside VerseVIEW SQLite `configuration.booknames`.
@@ -620,6 +706,23 @@ pub async fn download_and_import_bible(
         anyhow::bail!("Bible download URL must start with https:// or http://");
     }
     let clean_url = trimmed.replace(' ', "%20");
+    let fname = clean_url
+        .split('?')
+        .next()
+        .unwrap_or(&clean_url)
+        .rsplit('/')
+        .next()
+        .unwrap_or("bible.db");
+
+    if clean_url.starts_with(GITHUB_BIBLES_RAW_BASE)
+        && let Some(dir) = find_bundled_bibles_dir()
+    {
+        let local_file = dir.join(fname);
+        if local_file.is_file() {
+            return import_verseview_db_file(db, &local_file, name_hint, Some(fname));
+        }
+    }
+
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(90))
         .user_agent("GloryCast/0.2")
@@ -629,13 +732,6 @@ pub async fn download_and_import_bible(
         anyhow::bail!("Download failed with HTTP {}", resp.status());
     }
     let bytes = resp.bytes().await?;
-    let fname = clean_url
-        .split('?')
-        .next()
-        .unwrap_or(&clean_url)
-        .rsplit('/')
-        .next()
-        .unwrap_or("bible.db");
     import_bible_bytes(db, &bytes, fname, name_hint)
 }
 
@@ -671,6 +767,14 @@ mod tests {
         assert_eq!(name, "Test KJV");
         let v = db.get_single_verse(vid, 43, 3, 16).unwrap().unwrap();
         assert!(v.word.contains("God so loved"));
+    }
+
+    #[test]
+    fn bundled_and_github_catalog_has_no_verseview_redirects() {
+        let items = curated_fallback_catalog();
+        assert_eq!(items.len(), 6);
+        assert!(items.iter().all(|i| i.url.starts_with("https://raw.githubusercontent.com/roshzxn/glorycast/")));
+        assert!(!items.iter().any(|i| i.url.contains("verseview.com")));
     }
 
     #[test]

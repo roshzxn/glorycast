@@ -5,7 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>GloryCast</title>
     <script>
-      if (window.location.pathname.replace(/\/+$/, "") === "/obs") {
+      const p = window.location.pathname.replace(/\/+$/, "");
+      if (p === "/obs" || p === "/overlay" || p.startsWith("/overlay/")) {
         document.documentElement.classList.add("obs-page");
       }
     </script>

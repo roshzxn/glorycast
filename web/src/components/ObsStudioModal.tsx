@@ -68,6 +68,7 @@ export interface ObsStudioModalProps {
   } | null;
   onSaveObs: (updated: ObsSettings) => Promise<void>;
   onOpenObsWindow?: (query?: string) => void;
+  onOpenBroadcastStudio?: () => void;
   onClose: () => void;
 }
 
@@ -80,6 +81,7 @@ export function ObsStudioModal({
   sampleSong = null,
   onSaveObs,
   onOpenObsWindow,
+  onOpenBroadcastStudio,
   onClose,
 }: ObsStudioModalProps) {
   const [draft, setDraft] = useState<ObsSettings>(() => ({
@@ -478,6 +480,18 @@ export function ObsStudioModal({
                 {editProfile === "song" ? "Song Overlay" : "Verse Overlay"} · {OBS_VARIANT_LABELS[style.variant]} · {OBS_POSITION_LABELS[activePosition]}
               </span>
             </h5>
+            {onOpenBroadcastStudio && (
+              <button
+                id="obs-open-broadcast-studio-btn"
+                type="button"
+                className="btn btn-outline-info btn-sm ms-auto me-2"
+                onClick={onOpenBroadcastStudio}
+                title="Switch to Berachah Broadcast Overlays Studio (Ticker, Lower-Third, Contact, Banner)"
+              >
+                <i className="bi-layers me-1" />
+                Broadcast Overlays (/overlay)
+              </button>
+            )}
             <button
               id="obs-studio-close-x"
               type="button"

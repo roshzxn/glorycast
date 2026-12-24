@@ -1,0 +1,56 @@
+[
+  {
+    "id": "english_kjv_db",
+    "language": "English",
+    "name": "English (KJV)",
+    "filename": "kjv.db",
+    "format": "sqlite_db",
+    "license_note": "Public Domain",
+    "recommended_font": "Cabin"
+  },
+  {
+    "id": "malayalam_municode_db",
+    "language": "Malayalam",
+    "name": "Malayalam (BSI)",
+    "filename": "municode.db",
+    "format": "sqlite_db",
+    "license_note": "Bible Society of India (BSI)",
+    "recommended_font": "Baloo Chettan"
+  },
+  {
+    "id": "hindi_hindi_unicode_db",
+    "language": "Hindi",
+    "name": "Hindi (BSI)",
+    "filename": "hindi_unicode.db",
+    "format": "sqlite_db",
+    "license_note": "Bible Society of India (BSI)",
+    "recommended_font": "Noto Sans Devanagari"
+  },
+  {
+    "id": "tamil_tamil_db",
+    "language": "Tamil",
+    "name": "Tamil (BSI)",
+    "filename": "tamil.db",
+    "format": "sqlite_db",
+    "license_note": "Bible Society of India (BSI)",
+    "recommended_font": "Baloo Thambi 2"
+  },
+  {
+    "id": "telugu_telugu_db",
+    "language": "Telugu",
+    "name": "Telugu (BSI)",
+    "filename": "telugu.db",
+    "format": "sqlite_db",
+    "license_note": "Bible Society of India (BSI)",
+    "recommended_font": "Baloo Tammudu"
+  },
+  {
+    "id": "spanish_lbla_db",
+    "language": "Spanish",
+    "name": "Spanish LBLA",
+    "filename": "lbla.db",
+    "format": "sqlite_db",
+    "license_note": "Lockman Foundation",
+    "recommended_font": "Cabin"
+  }
+]

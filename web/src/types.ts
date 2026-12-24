@@ -523,6 +523,9 @@ export interface RemoteInfo {
   lan_ip: string;
   port: number;
   remote_url: string;
+  operator_url?: string;
+  broadcast_url?: string;
+  overlay_url?: string;
   obs_url: string;
   obs_local_url?: string;
   obs_verse_url?: string;

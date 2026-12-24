@@ -26,6 +26,7 @@ vv-core = { path = "../vv-core" }
 vv-db = { path = "../vv-db" }
 vv-import = { path = "../vv-import" }
 vv-voice = { path = "../vv-voice" }
+vv-broadcast = { path = "../vv-broadcast" }
 
 [dev-dependencies]
 rusqlite.workspace = true

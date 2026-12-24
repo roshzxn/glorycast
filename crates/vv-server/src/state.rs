@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use anyhow::Result;
 use tokio::sync::{Mutex, RwLock, broadcast};
 use uuid::Uuid;
+use vv_broadcast::BroadcastStore;
+use vv_broadcast::migrate::migrate_legacy_berachah_if_needed;
 use vv_core::{
     AppConfig, AuxControlCmd, AuxState, BibleVersionMeta, CandidateTargetKind, DisplayMonitorInfo,
     LiveSnapshot, LyricsTitleMode, MatchKind, MediaKind, NativeWindowKind, ObsSettings,
@@ -23,6 +25,7 @@ use vv_voice::{
     detect_verses_from_transcript, start_capture, transcribe_chunk,
 };
 
+use crate::broadcast::BroadcastContext;
 use crate::obs::trigger_obs_scene;
 
 pub struct AppState {
@@ -41,13 +44,42 @@ pub struct AppState {
     pub active_verse: RwLock<Option<(u8, u16, u16)>>,
     pub remote_tokens: RwLock<HashSet<String>>,
     pub tx: broadcast::Sender<WsServerEvent>,
+    pub broadcast: Arc<BroadcastContext>,
     voice_stopper: Mutex<Option<AudioCaptureStopper>>,
 }
 
 impl AppState {
     pub fn new(db: LibraryDb, paths: AppPaths, web_dist_dir: PathBuf) -> Result<Arc<Self>> {
         paths.ensure_dirs()?;
-        let config = load_config(&paths)?;
+        migrate_legacy_berachah_if_needed(
+            &paths.broadcast_config_dir,
+            &paths.broadcast_data_dir,
+        );
+        let broadcast_store = BroadcastStore::new(
+            paths.broadcast_config_dir.clone(),
+            paths.broadcast_data_dir.clone(),
+        )?;
+        let broadcast = Arc::new(BroadcastContext::new(broadcast_store));
+
+        let mut config = load_config(&paths)?;
+        if let Ok(versions) = db.list_bible_versions()
+            && !versions.is_empty()
+            && !versions.iter().any(|v| v.id == config.version1_id)
+        {
+            let kjv = versions
+                .iter()
+                .find(|v| v.file_slug == "kjv.db" || v.name.to_ascii_lowercase().contains("kjv"))
+                .or_else(|| versions.first());
+            if let Some(v1) = kjv {
+                config.version1_id = v1.id;
+                let v2 = versions
+                    .iter()
+                    .find(|v| v.file_slug == "tamil.db" || v.name.to_ascii_lowercase().contains("tamil"))
+                    .or_else(|| versions.iter().find(|v| v.id != v1.id));
+                config.version2_id = v2.map(|v| v.id);
+                let _ = save_config(&paths, &config);
+            }
+        }
         let themes = load_themes(&paths)?;
         let schedule = load_schedule(&paths)?;
 
@@ -90,6 +122,7 @@ impl AppState {
             active_verse: RwLock::new(None),
             remote_tokens: RwLock::new(HashSet::new()),
             tx,
+            broadcast,
             voice_stopper: Mutex::new(None),
         }))
     }

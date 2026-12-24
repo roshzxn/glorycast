@@ -15,7 +15,8 @@ use vv_db::{AppPaths, LibraryDb, load_config, save_config, save_schedule, save_t
 pub use bible_catalog::{
     OnlineBibleCatalogItem, OnlineBibleCatalogResponse, curated_fallback_catalog,
     download_and_import_bible, fetch_verseview_bible_catalog, import_bible_bytes, import_bible_xml,
-    import_sqlite_db_verses, import_verseview_db_file, parse_verseview_catalog_js,
+    import_bundled_bibles_if_empty, import_sqlite_db_verses, import_verseview_db_file,
+    parse_verseview_catalog_js,
 };
 
 fn file_mtime_secs(p: &Path) -> u64 {
