@@ -554,12 +554,14 @@ const SongsTabPanel = memo(function SongsTabPanel({
 
 const ScheduleTabPanel = memo(function ScheduleTabPanel({
   schedule,
+  liveMode,
   onClearAll,
   onTrigger,
   onMove,
   onRemove,
 }: {
   schedule: ScheduleItem[];
+  liveMode: PresentationMode | null;
   onClearAll: () => void;
   onTrigger: (item: ScheduleItem) => void;
   onMove: (idx: number, delta: -1 | 1) => void;
@@ -576,7 +578,11 @@ const ScheduleTabPanel = memo(function ScheduleTabPanel({
             type="button"
             className="btn btn-outline-danger btn-sm py-0 px-2"
             style={{ fontSize: "0.72rem", touchAction: "manipulation" }}
-            onClick={onClearAll}
+            onClick={() => {
+              if (window.confirm(`Clear all ${schedule.length} scheduled items?`)) {
+                onClearAll();
+              }
+            }}
           >
             Clear All
           </button>
@@ -588,24 +594,45 @@ const ScheduleTabPanel = memo(function ScheduleTabPanel({
             Schedule is empty. Use +Sch in Bible or Songs to add items.
           </div>
         ) : (
-          schedule.map((item, idx) => (
-            <div
-              key={item.id}
-              className="list-group-item d-flex align-items-center gap-2"
-            >
-              <button
-                type="button"
-                className="btn btn-link text-decoration-none text-start text-reset p-0 flex-grow-1"
-                style={{ touchAction: "manipulation" }}
-                onClick={() => onTrigger(item)}
+          schedule.map((item, idx) => {
+            const isLiveItem = Boolean(
+              liveMode &&
+                ((item.kind === "song" &&
+                  liveMode.type === "lyrics" &&
+                  liveMode.song_id === item.song_id) ||
+                  (item.kind === "verse" &&
+                    liveMode.type === "verse" &&
+                    liveMode.book === item.book &&
+                    liveMode.chapter === item.chapter &&
+                    liveMode.verse === item.verse))
+            );
+            return (
+              <div
+                key={item.id}
+                className={`list-group-item d-flex align-items-center gap-2 ${
+                  isLiveItem ? "active" : ""
+                }`}
               >
-                <div className="small text-primary text-uppercase fw-bold">
-                  {item.kind}
-                </div>
-                <div className="vv-script-bold">
-                  {item.kind === "verse" ? item.label : item.title}
-                </div>
-              </button>
+                <button
+                  type="button"
+                  className="btn btn-link text-decoration-none text-start text-reset p-0 flex-grow-1"
+                  style={{ touchAction: "manipulation" }}
+                  onClick={() => onTrigger(item)}
+                >
+                  <div className="small text-uppercase fw-bold d-flex align-items-center gap-1">
+                    <span className={isLiveItem ? "text-light" : "text-primary"}>
+                      {idx + 1}. {item.kind}
+                    </span>
+                    {isLiveItem && (
+                      <span className="badge text-bg-danger" style={{ fontSize: "0.6rem" }}>
+                        LIVE
+                      </span>
+                    )}
+                  </div>
+                  <div className="vv-script-bold">
+                    {item.kind === "verse" ? item.label : item.title}
+                  </div>
+                </button>
               <div className="btn-group btn-group-sm shrink-0">
                 <button
                   type="button"
@@ -635,7 +662,8 @@ const ScheduleTabPanel = memo(function ScheduleTabPanel({
                 </button>
               </div>
             </div>
-          ))
+            );
+          })
         )}
       </div>
     </div>
@@ -2110,6 +2138,7 @@ export function PhoneRemotePage() {
           {tab === "schedule" && (
             <ScheduleTabPanel
               schedule={schedule}
+              liveMode={liveMode}
               onClearAll={handleClearSchedule}
               onTrigger={(item) => void triggerScheduleItem(item)}
               onMove={moveScheduleItem}

@@ -603,29 +603,55 @@ export function OperatorPage() {
   ]);
 
   useEffect(() => {
+    if (schedule.length === 0) {
+      if (selScheduleIdx !== 0) setSelScheduleIdx(0);
+    } else if (selScheduleIdx >= schedule.length) {
+      setSelScheduleIdx(schedule.length - 1);
+    }
+  }, [schedule.length, selScheduleIdx]);
+
+  useEffect(() => {
     const item = schedule[selScheduleIdx];
     if (!item) {
-      setSchedulePreviewText("Verses and Lyrics goes here..");
+      setSchedulePreviewText("Select a schedule item to preview verses or lyrics.");
       return;
     }
+    let cancelled = false;
     if (item.kind === "note") {
-      setSchedulePreviewText(`${item.title}\n${item.body}`);
+      setSchedulePreviewText(`${item.title}\n\n${item.body}`);
     } else if (item.kind === "media") {
-      setSchedulePreviewText(`Media: ${item.title} (${item.asset_url})`);
+      setSchedulePreviewText(`Media: ${item.title}\n${item.asset_url}`);
     } else if (item.kind === "verse") {
       apiGet<{ primary: BibleVerseRow[] }>(
         `/api/bible/chapter?book=${item.book}&chapter=${item.chapter}`
       )
         .then((res) => {
+          if (cancelled) return;
           const row = res.primary.find((r) => r.verse === item.verse);
-          setSchedulePreviewText(row ? `${item.label}\n${row.word}` : item.label);
+          setSchedulePreviewText(row ? `${item.label}\n\n${row.word}` : item.label);
         })
-        .catch(() => setSchedulePreviewText(item.label));
+        .catch(() => {
+          if (!cancelled) setSchedulePreviewText(item.label);
+        });
     } else {
       apiGet<SongRecord>(`/api/songs/${item.song_id}`)
-        .then((s) => setSchedulePreviewText(`${s.name}\n\n${decodeVvMarkupToText(s.lyrics)}`))
-        .catch(() => setSchedulePreviewText(item.title));
+        .then((s) => {
+          if (cancelled) return;
+          const primary = decodeVvMarkupToText(s.lyrics);
+          const secondary = s.lyrics2 ? decodeVvMarkupToText(s.lyrics2) : "";
+          setSchedulePreviewText(
+            secondary
+              ? `${s.name}${s.title2 ? ` (${s.title2})` : ""}\n\n${primary}\n\n--- Secondary ---\n${secondary}`
+              : `${s.name}${s.title2 ? ` (${s.title2})` : ""}\n\n${primary}`
+          );
+        })
+        .catch(() => {
+          if (!cancelled) setSchedulePreviewText(item.title);
+        });
     }
+    return () => {
+      cancelled = true;
+    };
   }, [selScheduleIdx, schedule]);
 
   async function saveConfig(
@@ -1944,6 +1970,11 @@ export function OperatorPage() {
                   >
                     <i className={`${t.icon} me-1.5`} />
                     {t.label}
+                    {t.id === "schedule" && schedule.length > 0 && (
+                      <span className="badge text-bg-info ms-1.5 gc-tabular" style={{ fontSize: "0.65rem" }}>
+                        {schedule.length}
+                      </span>
+                    )}
                   </button>
                 </li>
               ))}
@@ -1965,9 +1996,8 @@ export function OperatorPage() {
                       </h5>
                     </div>
                     <p className="card-text small text-body-secondary mb-3">
-                      Your local library has no Bible translations installed yet. Install an open
-                      Public Domain Bible in one click, browse 35+ translations extracted live
-                      from <code>verseview.com/bible-database</code>, or import a local{" "}
+                      Your local library has no Bible translations installed yet. Install a bundled
+                      Bible from the GitHub repository catalog, or import a local{" "}
                       <code>.db</code> / <code>.zip</code> / <code>.xml</code> file.
                     </p>
                     <div className="d-flex flex-wrap gap-2">
@@ -2529,44 +2559,216 @@ export function OperatorPage() {
                 </div>
               )}
 
-              {/* 4. SCHEDULE TAB (ScheduleTab.html) */}
+              {/* 4. SCHEDULE TAB */}
               {rightTab === "schedule" && (
-                <div className="container-fluid">
-                  <div className="row py-2 g-2">
-                    <div className="col-md-7">
-                      <div className="d-flex flex-wrap gap-1 mb-2">
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => {
-                            if (!schedule[selScheduleIdx]) return;
-                            saveScheduleList(schedule.filter((_, i) => i !== selScheduleIdx));
-                            setSelScheduleIdx((i) => Math.max(0, i - 1));
-                          }}
-                        >
-                          REMOVE SELECTED
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => saveScheduleList([])}
-                        >
-                          REMOVE ALL
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => moveSchedule(selScheduleIdx, -1)}
-                        >
-                          MOVE UP
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => moveSchedule(selScheduleIdx, 1)}
-                        >
-                          MOVE DOWN
-                        </button>
+                <div className="container-fluid h-100 d-flex flex-column p-0">
+                  <div className="row g-2 flex-grow-1 min-h-0">
+                    {/* Left: Service Cue List */}
+                    <div className="col-md-5 d-flex flex-column gap-2 min-h-0">
+                      <div className="d-flex flex-wrap align-items-center justify-content-between gap-1">
+                        <span className="small fw-semibold text-body-secondary gc-tabular">
+                          {schedule.length} {schedule.length === 1 ? "cue" : "cues"}
+                        </span>
+                        <div className="d-flex flex-wrap gap-1">
+                          {activeSong && (
+                            <button
+                              type="button"
+                              className="btn btn-outline-primary btn-sm py-0 px-2"
+                              title={`Add "${activeSong.name}" to schedule`}
+                              onClick={() => {
+                                const next: ScheduleItem[] = [
+                                  ...schedule,
+                                  {
+                                    kind: "song",
+                                    id: `s-${Date.now()}`,
+                                    song_id: activeSong.id,
+                                    title: activeSong.name,
+                                  },
+                                ];
+                                void saveScheduleList(next);
+                                setSelScheduleIdx(next.length - 1);
+                                notify(`Added "${activeSong.name}" to schedule`);
+                              }}
+                            >
+                              + Song
+                            </button>
+                          )}
+                          {bibles.length > 0 && (
+                            <button
+                              type="button"
+                              className="btn btn-outline-info btn-sm py-0 px-2"
+                              title="Add currently selected verse to schedule"
+                              onClick={() => {
+                                const bName =
+                                  BIBLE_BOOKS.find((b) => b.number === selBook)?.name ||
+                                  `Book ${selBook}`;
+                                const label = `${bName} ${selChapter}:${selVerse}`;
+                                const next: ScheduleItem[] = [
+                                  ...schedule,
+                                  {
+                                    kind: "verse",
+                                    id: `v-${Date.now()}`,
+                                    book: selBook,
+                                    chapter: selChapter,
+                                    verse: selVerse,
+                                    label,
+                                  },
+                                ];
+                                void saveScheduleList(next);
+                                setSelScheduleIdx(next.length - 1);
+                                notify(`Added ${label} to schedule`);
+                              }}
+                            >
+                              + Verse
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-outline-danger btn-sm py-0 px-2"
+                            disabled={schedule.length === 0}
+                            onClick={() => {
+                              if (
+                                schedule.length > 0 &&
+                                window.confirm(`Clear all ${schedule.length} scheduled items?`)
+                              ) {
+                                void saveScheduleList([]);
+                                setSelScheduleIdx(0);
+                              }
+                            }}
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      </div>
+
+                      <div
+                        id="op-schedule-list"
+                        role="listbox"
+                        aria-label="Service Schedule Items"
+                        className="list-group flex-grow-1 overflow-auto border rounded"
+                        style={{ maxHeight: "340px", minHeight: "180px" }}
+                      >
+                        {schedule.length === 0 ? (
+                          <div className="text-body-secondary text-center small p-4">
+                            Schedule is empty. Add songs or verses with <strong>+Sch</strong>,{" "}
+                            <strong>+ Song</strong>, or <strong>+ Verse</strong>.
+                          </div>
+                        ) : (
+                          schedule.map((it, i) => {
+                            const selected = i === selScheduleIdx;
+                            const mode = snapshot?.presentation.mode;
+                            const isLiveItem = Boolean(
+                              snapshot?.presentation.is_live &&
+                                mode &&
+                                ((it.kind === "song" &&
+                                  mode.type === "lyrics" &&
+                                  mode.song_id === it.song_id) ||
+                                  (it.kind === "verse" &&
+                                    mode.type === "verse" &&
+                                    mode.book === it.book &&
+                                    mode.chapter === it.chapter &&
+                                    mode.verse === it.verse))
+                            );
+                            const label = it.kind === "verse" ? it.label : it.title;
+                            return (
+                              <div
+                                key={it.id}
+                                role="option"
+                                aria-selected={selected}
+                                onClick={() => setSelScheduleIdx(i)}
+                                onDoubleClick={() => void runScheduleCue(it)}
+                                className={`list-group-item list-group-item-action d-flex align-items-center gap-1.5 py-1.5 px-2 pointer ${
+                                  selected ? "active" : ""
+                                }`}
+                              >
+                                <span className="small opacity-75 gc-tabular" style={{ minWidth: 18 }}>
+                                  {i + 1}.
+                                </span>
+                                <span
+                                  className={`badge ${
+                                    it.kind === "song"
+                                      ? "text-bg-primary"
+                                      : it.kind === "verse"
+                                        ? "text-bg-info"
+                                        : it.kind === "media"
+                                          ? "text-bg-warning"
+                                          : "text-bg-secondary"
+                                  }`}
+                                  style={{ fontSize: "0.62rem" }}
+                                >
+                                  {it.kind.toUpperCase()}
+                                </span>
+                                <span className="vv-script-bold small text-truncate flex-grow-1" title={label}>
+                                  {label}
+                                </span>
+                                {isLiveItem && (
+                                  <span className="badge text-bg-danger" style={{ fontSize: "0.6rem" }}>
+                                    LIVE
+                                  </span>
+                                )}
+                                <div
+                                  className="btn-group btn-group-sm shrink-0"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    className={`btn py-0 px-1 ${
+                                      selected ? "btn-light" : "btn-outline-success"
+                                    }`}
+                                    title="Present Now"
+                                    aria-label={`Present ${label}`}
+                                    onClick={() => {
+                                      setSelScheduleIdx(i);
+                                      void runScheduleCue(it);
+                                    }}
+                                  >
+                                    <i className="bi-play-fill" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={`btn py-0 px-1 ${
+                                      selected ? "btn-outline-light" : "btn-outline-secondary"
+                                    }`}
+                                    disabled={i === 0}
+                                    title="Move Up"
+                                    aria-label="Move Up"
+                                    onClick={() => void moveSchedule(i, -1)}
+                                  >
+                                    &uarr;
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={`btn py-0 px-1 ${
+                                      selected ? "btn-outline-light" : "btn-outline-secondary"
+                                    }`}
+                                    disabled={i === schedule.length - 1}
+                                    title="Move Down"
+                                    aria-label="Move Down"
+                                    onClick={() => void moveSchedule(i, 1)}
+                                  >
+                                    &darr;
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={`btn py-0 px-1 ${
+                                      selected ? "btn-outline-light" : "btn-outline-danger"
+                                    }`}
+                                    title="Remove"
+                                    aria-label="Remove"
+                                    onClick={() => {
+                                      void saveScheduleList(schedule.filter((_, idx) => idx !== i));
+                                      setSelScheduleIdx((cur) =>
+                                        cur > i ? cur - 1 : Math.max(0, Math.min(cur, schedule.length - 2))
+                                      );
+                                    }}
+                                  >
+                                    &times;
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
                       </div>
 
                       <div className="row g-1">
@@ -2596,9 +2798,10 @@ export function OperatorPage() {
                           <button
                             type="button"
                             className="btn btn-outline-secondary btn-sm w-100"
+                            disabled={!noteTitle.trim()}
                             onClick={() => {
                               if (!noteTitle.trim()) return;
-                              saveScheduleList([
+                              const next: ScheduleItem[] = [
                                 ...schedule,
                                 {
                                   kind: "note",
@@ -2606,7 +2809,9 @@ export function OperatorPage() {
                                   title: noteTitle.trim(),
                                   body: noteBody.trim(),
                                 },
-                              ]);
+                              ];
+                              void saveScheduleList(next);
+                              setSelScheduleIdx(next.length - 1);
                               setNoteTitle("");
                               setNoteBody("");
                             }}
@@ -2617,53 +2822,55 @@ export function OperatorPage() {
                       </div>
                     </div>
 
-                    <div className="col-md-5">
-                      <select
-                        id="op-schedule-list"
-                        aria-label="Service Schedule Items"
-                        className="form-select form-select-sm"
-                        size={6}
-                        value={selScheduleIdx}
-                        onChange={(e) => setSelScheduleIdx(Number(e.target.value))}
-                        onDoubleClick={() => {
-                          const it = schedule[selScheduleIdx];
-                          if (it) runScheduleCue(it);
-                        }}
+                    {/* Right: Selected Cue Preview + Actions */}
+                    <div className="col-md-7 d-flex flex-column gap-2 min-h-0">
+                      <div className="d-flex flex-wrap align-items-center gap-1.5">
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={!schedule[selScheduleIdx]}
+                          onClick={() => {
+                            const it = schedule[selScheduleIdx];
+                            if (it) void runScheduleCue(it);
+                          }}
+                        >
+                          <i className="bi-play-fill me-1" />
+                          PRESENT SELECTED
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={schedule[selScheduleIdx]?.kind !== "song"}
+                          onClick={() => {
+                            const it = schedule[selScheduleIdx];
+                            if (it && it.kind === "song") void openSong(it.song_id, false);
+                          }}
+                        >
+                          SHOW IN LYRICS TAB
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-outline-info btn-sm ms-auto"
+                          disabled={selScheduleIdx + 1 >= schedule.length}
+                          onClick={() => {
+                            const nextIdx = selScheduleIdx + 1;
+                            const nextItem = schedule[nextIdx];
+                            if (!nextItem) return;
+                            setSelScheduleIdx(nextIdx);
+                            void runScheduleCue(nextItem);
+                          }}
+                        >
+                          Next Cue &rarr;
+                        </button>
+                      </div>
+
+                      <div
+                        className="border rounded p-3 vv-script-bold flex-grow-1 overflow-auto gc-elevated"
+                        style={{ whiteSpace: "pre-wrap", minHeight: "200px", maxHeight: "360px" }}
                       >
-                        {schedule.map((it, i) => (
-                          <option key={it.id} value={i}>
-                            {it.kind === "verse" ? it.label : it.title}
-                          </option>
-                        ))}
-                      </select>
+                        {schedulePreviewText}
+                      </div>
                     </div>
-                  </div>
-
-                  <div className="border rounded p-3 my-2 vv-script-bold" style={{ whiteSpace: "pre-wrap", minHeight: "140px" }}>
-                    {schedulePreviewText}
-                  </div>
-
-                  <div className="d-flex gap-2">
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() => {
-                        const it = schedule[selScheduleIdx];
-                        if (it) runScheduleCue(it);
-                      }}
-                    >
-                      PRESENT SELECTED
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        const it = schedule[selScheduleIdx];
-                        if (it && it.kind === "song") openSong(it.song_id, false);
-                      }}
-                    >
-                      SHOW IN LYRICS TAB
-                    </button>
                   </div>
                 </div>
               )}
