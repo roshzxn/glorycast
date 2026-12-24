@@ -61,7 +61,25 @@ impl AppState {
         )?;
         let broadcast = Arc::new(BroadcastContext::new(broadcast_store));
 
-        let config = load_config(&paths)?;
+        let mut config = load_config(&paths)?;
+        if let Ok(versions) = db.list_bible_versions()
+            && !versions.is_empty()
+            && !versions.iter().any(|v| v.id == config.version1_id)
+        {
+            let kjv = versions
+                .iter()
+                .find(|v| v.file_slug == "kjv.db" || v.name.to_ascii_lowercase().contains("kjv"))
+                .or_else(|| versions.first());
+            if let Some(v1) = kjv {
+                config.version1_id = v1.id;
+                let v2 = versions
+                    .iter()
+                    .find(|v| v.file_slug == "tamil.db" || v.name.to_ascii_lowercase().contains("tamil"))
+                    .or_else(|| versions.iter().find(|v| v.id != v1.id));
+                config.version2_id = v2.map(|v| v.id);
+                let _ = save_config(&paths, &config);
+            }
+        }
         let themes = load_themes(&paths)?;
         let schedule = load_schedule(&paths)?;
 

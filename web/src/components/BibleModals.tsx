@@ -500,15 +500,18 @@ export function BibleManageVersionModal({
                 <div id="bm-catalog-panel">
                   <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
                     <div className="small text-body-secondary">
-                      Extracted from{" "}
+                      Direct from{" "}
                       <a
-                        href="https://verseview.com/bible-database"
+                        href={
+                          catalog?.source_url ||
+                          "https://github.com/roshzxn/glorycast/tree/feat/berachah-obs-studio/assets/bibles"
+                        }
                         target="_blank"
                         rel="noreferrer"
                       >
-                        verseview.com/bible-database
+                        GitHub Bible Repository
                       </a>{" "}
-                      &amp; open XML repositories ({filteredCatalog.length} shown).
+                      ({filteredCatalog.length} shown).
                     </div>
                     <div className="d-flex align-items-center gap-2">
                       {catalog && (

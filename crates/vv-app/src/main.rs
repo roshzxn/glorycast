@@ -14,7 +14,7 @@ use tracing_subscriber::EnvFilter;
 #[cfg(target_os = "linux")]
 use vv_core::NativeWindowKind;
 use vv_db::{AppPaths, LibraryDb};
-use vv_import::import_library_folder;
+use vv_import::{import_bundled_bibles_if_empty, import_library_folder};
 use vv_server::state::encode_query_component;
 use vv_server::{AppState, build_router};
 
@@ -254,6 +254,12 @@ fn main() -> Result<()> {
             ),
             Err(e) => tracing::warn!("Folder import failed: {e}"),
         }
+    }
+
+    match import_bundled_bibles_if_empty(&db) {
+        Ok(n) if n > 0 => tracing::info!("Auto-imported {n} bundled Bible version(s) from assets/bibles"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("Bundled Bible auto-import skipped: {e}"),
     }
 
     let web_dist = find_web_dist();
