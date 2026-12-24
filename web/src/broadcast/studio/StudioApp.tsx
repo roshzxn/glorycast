@@ -218,6 +218,17 @@ export function StudioApp({ embedded = false }: { embedded?: boolean }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleUndo, handleRedo, studioMode]);
 
+  const pendingLivePatchRef = useRef<Partial<StudioState> | null>(null);
+  const livePatchTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (livePatchTimerRef.current !== null) {
+        window.clearTimeout(livePatchTimerRef.current);
+      }
+    };
+  }, []);
+
   if (!snapshot || !programState || !workingState) {
     return (
       <div className="studio-shell" style={{ alignItems: "center", justifyContent: "center" }}>
@@ -241,17 +252,6 @@ export function StudioApp({ embedded = false }: { embedded?: boolean }) {
     programState.contact.activeItemId ?? programState.contact.items[0]?.id ?? "";
   const programLtId =
     programState.lowerThird.activeItemId ?? programState.lowerThird.items[0]?.id ?? "";
-
-  const pendingLivePatchRef = useRef<Partial<StudioState> | null>(null);
-  const livePatchTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (livePatchTimerRef.current !== null) {
-        window.clearTimeout(livePatchTimerRef.current);
-      }
-    };
-  }, []);
 
   async function patchState(patch: Partial<StudioState>) {
     const currentWorking = workingState!;
