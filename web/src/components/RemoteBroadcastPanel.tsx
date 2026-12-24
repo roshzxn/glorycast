@@ -35,7 +35,7 @@ export function RemoteBroadcastPanel() {
     );
   }
 
-  const { state, presets } = snapshot;
+  const { state, presets = [] } = snapshot;
   const ltActiveId = state.lowerThird.activeItemId ?? state.lowerThird.items[0]?.id ?? "";
   const contactActiveId = state.contact.activeItemId ?? state.contact.items[0]?.id ?? "";
   const bannerActiveId = state.banner?.activeItemId ?? state.banner?.items[0]?.id ?? "";

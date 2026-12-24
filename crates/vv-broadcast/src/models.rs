@@ -925,8 +925,9 @@ pub struct ServerSnapshotMessage {
     pub r#type: String,
     pub server_now_ms: i64,
     pub state: StudioState,
-    pub presets: Vec<OverlayPreset>,
-    #[serde(default)]
-    pub layer_presets: Vec<LayerPreset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presets: Option<Vec<OverlayPreset>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_presets: Option<Vec<LayerPreset>>,
     pub urls: ServerUrls,
 }

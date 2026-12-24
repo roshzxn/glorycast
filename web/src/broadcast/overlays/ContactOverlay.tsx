@@ -385,13 +385,20 @@ export function ContactOverlay({
       return;
     }
     const t0 = seekMs !== null ? seekMs : Date.now() + serverOffsetMs;
-    applyFrame(computeContactFrame(config.trigger, t0));
+    const initial = computeContactFrame(config.trigger, t0);
+    applyFrame(initial);
 
     if (seekMs !== null) return;
-    if (!config.trigger || config.trigger.action === "pause") return;
+    if (!config.trigger || initial.phase === "PAUSED" || initial.phase === "PINNED") {
+      return;
+    }
 
     let rafId = 0;
-    const step = () => {
+    let holdTimer: number | null = null;
+    let disposed = false;
+
+    const runLoop = () => {
+      if (disposed) return;
       const now = Date.now() + serverOffsetMs;
       const frame = computeContactFrame(config.trigger, now);
       if (!frame.visible) {
@@ -399,10 +406,42 @@ export function ContactOverlay({
         return;
       }
       applyFrame(frame);
-      rafId = requestAnimationFrame(step);
+      if (frame.phase === "IN" || frame.phase === "OUT") {
+        rafId = requestAnimationFrame(runLoop);
+      } else if (frame.phase === "DISPLAY" && config.trigger) {
+        const outStartMs =
+          config.trigger.startedAtMs +
+          config.trigger.inDurationMs +
+          config.trigger.holdDurationMs;
+        const waitMs = Math.max(16, outStartMs - now);
+        holdTimer = window.setTimeout(() => {
+          if (!disposed) {
+            rafId = requestAnimationFrame(runLoop);
+          }
+        }, waitMs);
+      }
     };
-    rafId = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(rafId);
+
+    if (initial.phase === "IN" || initial.phase === "OUT") {
+      rafId = requestAnimationFrame(runLoop);
+    } else if (initial.phase === "DISPLAY") {
+      const outStartMs =
+        config.trigger.startedAtMs +
+        config.trigger.inDurationMs +
+        config.trigger.holdDurationMs;
+      const waitMs = Math.max(16, outStartMs - t0);
+      holdTimer = window.setTimeout(() => {
+        if (!disposed) {
+          rafId = requestAnimationFrame(runLoop);
+        }
+      }, waitMs);
+    }
+
+    return () => {
+      disposed = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      if (holdTimer !== null) window.clearTimeout(holdTimer);
+    };
   }, [isVisible, forcePreview, config.trigger, seekMs, serverOffsetMs, applyFrame]);
 
   const activeItem =

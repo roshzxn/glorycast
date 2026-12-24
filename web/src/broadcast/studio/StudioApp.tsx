@@ -242,6 +242,17 @@ export function StudioApp({ embedded = false }: { embedded?: boolean }) {
   const programLtId =
     programState.lowerThird.activeItemId ?? programState.lowerThird.items[0]?.id ?? "";
 
+  const pendingLivePatchRef = useRef<Partial<StudioState> | null>(null);
+  const livePatchTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (livePatchTimerRef.current !== null) {
+        window.clearTimeout(livePatchTimerRef.current);
+      }
+    };
+  }, []);
+
   async function patchState(patch: Partial<StudioState>) {
     const currentWorking = workingState!;
     recordUndoPoint(currentWorking, true);
@@ -256,8 +267,29 @@ export function StudioApp({ embedded = false }: { embedded?: boolean }) {
       });
       return;
     }
-    const updated = await apiJson("/api/state", "PUT", patch);
-    setSnapshot(updated);
+    const optimisticState: StudioState = {
+      ...programState!,
+      ...patch,
+      updatedAtMs: Date.now(),
+    };
+    setSnapshot({
+      ...snapshot!,
+      state: optimisticState,
+    });
+    pendingLivePatchRef.current = {
+      ...(pendingLivePatchRef.current ?? {}),
+      ...patch,
+    };
+    if (livePatchTimerRef.current !== null) {
+      window.clearTimeout(livePatchTimerRef.current);
+    }
+    livePatchTimerRef.current = window.setTimeout(() => {
+      const queued = pendingLivePatchRef.current;
+      pendingLivePatchRef.current = null;
+      livePatchTimerRef.current = null;
+      if (!queued) return;
+      void apiJson("/api/state", "PUT", queued).then(setSnapshot);
+    }, 75);
   }
 
   async function handleTransitionToProgram(onlyLayer?: OverlaySourceId) {
@@ -399,7 +431,7 @@ export function StudioApp({ embedded = false }: { embedded?: boolean }) {
   async function handleApplyPreset(presetId: string) {
     recordUndoPoint(workingState!, false);
     if (studioMode) {
-      const preset = snapshot!.presets.find((p) => p.id === presetId);
+      const preset = (snapshot!.presets ?? []).find((p) => p.id === presetId);
       if (!preset) return;
       setPreviewDraft((prev) => applyPresetToState(prev ?? programState!, preset));
       setStatusNote(`Staged theme "${preset.name}" in Preview.`);
@@ -874,23 +906,25 @@ export function StudioApp({ embedded = false }: { embedded?: boolean }) {
               </div>
             </div>
 
-            <InteractiveObsStage
-              state={workingState}
-              layerMode={previewLayer}
-              serverOffsetMs={serverOffsetMs}
-              backdrop={backdrop}
-              selectedSource={selectedSource}
-              ghostSources={ghostSources}
-              showSafeGrid={showSafeGrid}
-              onSelectSource={setSelectedSource}
-              onCommitPatch={patchState}
-              onToggleLive={handleToggleWorkingSourceVisibility}
-              onToggleGhost={handleToggleGhost}
-              onToggleLock={handleToggleLock}
-              onMoveOrder={handleMoveOrder}
-              onEditSourceTab={handleEditSourceTab}
-              onBoxesMeasured={setMeasuredBoxes}
-            />
+            <div className="obs-studio-lite">
+              <InteractiveObsStage
+                state={workingState}
+                layerMode={previewLayer}
+                serverOffsetMs={serverOffsetMs}
+                backdrop={backdrop}
+                selectedSource={selectedSource}
+                ghostSources={ghostSources}
+                showSafeGrid={showSafeGrid}
+                onSelectSource={setSelectedSource}
+                onCommitPatch={patchState}
+                onToggleLive={handleToggleWorkingSourceVisibility}
+                onToggleGhost={handleToggleGhost}
+                onToggleLock={handleToggleLock}
+                onMoveOrder={handleMoveOrder}
+                onEditSourceTab={handleEditSourceTab}
+                onBoxesMeasured={setMeasuredBoxes}
+              />
+            </div>
 
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
               <button
@@ -1042,7 +1076,7 @@ export function StudioApp({ embedded = false }: { embedded?: boolean }) {
               </div>
             </div>
 
-            <div className="stage-preview-box">
+            <div className="stage-preview-box obs-studio-lite">
               <OverlayStage
                 state={programState}
                 layerMode="master"
@@ -1152,23 +1186,25 @@ export function StudioApp({ embedded = false }: { embedded?: boolean }) {
                 </div>
               </div>
 
-              <InteractiveObsStage
-                state={workingState}
-                layerMode={previewLayer}
-                serverOffsetMs={serverOffsetMs}
-                backdrop={backdrop}
-                selectedSource={selectedSource}
-                ghostSources={ghostSources}
-                showSafeGrid={showSafeGrid}
-                onSelectSource={setSelectedSource}
-                onCommitPatch={patchState}
-                onToggleLive={handleToggleWorkingSourceVisibility}
-                onToggleGhost={handleToggleGhost}
-                onToggleLock={handleToggleLock}
-                onMoveOrder={handleMoveOrder}
-                onEditSourceTab={handleEditSourceTab}
-                onBoxesMeasured={setMeasuredBoxes}
-              />
+              <div className="obs-studio-lite">
+                <InteractiveObsStage
+                  state={workingState}
+                  layerMode={previewLayer}
+                  serverOffsetMs={serverOffsetMs}
+                  backdrop={backdrop}
+                  selectedSource={selectedSource}
+                  ghostSources={ghostSources}
+                  showSafeGrid={showSafeGrid}
+                  onSelectSource={setSelectedSource}
+                  onCommitPatch={patchState}
+                  onToggleLive={handleToggleWorkingSourceVisibility}
+                  onToggleGhost={handleToggleGhost}
+                  onToggleLock={handleToggleLock}
+                  onMoveOrder={handleMoveOrder}
+                  onEditSourceTab={handleEditSourceTab}
+                  onBoxesMeasured={setMeasuredBoxes}
+                />
+              </div>
 
               <div className="card-box" style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                 <button
@@ -1317,7 +1353,7 @@ export function StudioApp({ embedded = false }: { embedded?: boolean }) {
           {tab === "presets" && (
             <PresetsPanel
               state={workingState}
-              presets={snapshot.presets}
+              presets={snapshot.presets ?? []}
               layerPresets={layerPresetControls}
               onApplyPreset={handleApplyPreset}
               onUpdateTheme={(themePatch) =>

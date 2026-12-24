@@ -137,15 +137,35 @@ function highlightKeywords(text: string, query: string, enabled: boolean): React
   );
 }
 
+function OperatorVoiceDock({
+  listenerRef,
+  ...props
+}: Omit<React.ComponentProps<typeof VoiceDetectionDock>, "voiceRms"> & {
+  listenerRef: React.MutableRefObject<((rms: number) => void) | null>;
+}) {
+  const [voiceRms, setVoiceRms] = useState(0);
+  useEffect(() => {
+    listenerRef.current = setVoiceRms;
+    return () => {
+      listenerRef.current = null;
+    };
+  }, [listenerRef]);
+  return <VoiceDetectionDock {...props} voiceRms={voiceRms} />;
+}
+
 export function OperatorPage() {
   const backendUrl = useBackendUrl();
+  const voiceRmsListenerRef = useRef<((rms: number) => void) | null>(null);
   const {
     snapshot,
     schedule: liveSchedule,
     connected,
-    voiceRms,
     sendCommand,
-  } = useLiveSocket("operator", "", true, true);
+  } = useLiveSocket("operator", "", true, true, {
+    onVoiceLevel: (rms) => {
+      voiceRmsListenerRef.current?.(rms);
+    },
+  });
 
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [configCommitTick, setConfigCommitTick] = useState(0);
@@ -4479,9 +4499,9 @@ export function OperatorPage() {
       {/* VOICE AI SONG & VERSE DETECTION DOCK */}
       {config && snapshot && (
         <Suspense fallback={null}>
-          <VoiceDetectionDock
+          <OperatorVoiceDock
             voice={snapshot.voice}
-            voiceRms={voiceRms}
+            listenerRef={voiceRmsListenerRef}
             voiceConfig={config.voice}
             onSaveVoiceConfig={async (nextVoice) => {
               await saveConfig({ ...config, voice: nextVoice });

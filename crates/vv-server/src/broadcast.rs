@@ -31,7 +31,7 @@ use vv_broadcast::presets::{
     normalize_theme, now_ms,
 };
 
-use crate::{AppState, safe_join_canonical, serve_file_with_mime};
+use crate::{AppState, cached_lan_ip, safe_join_canonical, serve_file_with_mime};
 
 type ApiResult<T> = Result<T, (StatusCode, Json<Value>)>;
 
@@ -90,15 +90,29 @@ impl BroadcastContext {
     }
 
     pub fn build_snapshot(&self, port: u16) -> ServerSnapshotMessage {
-        let lan_ip = local_ip_address::local_ip()
-            .map(|ip| ip.to_string())
-            .unwrap_or_else(|_| "127.0.0.1".into());
+        self.build_snapshot_with_presets(port, true)
+    }
+
+    pub fn build_light_snapshot(&self, port: u16) -> ServerSnapshotMessage {
+        self.build_snapshot_with_presets(port, false)
+    }
+
+    fn build_snapshot_with_presets(&self, port: u16, include_presets: bool) -> ServerSnapshotMessage {
+        let lan_ip = cached_lan_ip();
         ServerSnapshotMessage {
             r#type: "snapshot".into(),
             server_now_ms: now_ms(),
             state: self.store.get_state(),
-            presets: self.store.get_all_presets(),
-            layer_presets: self.store.get_all_layer_presets(),
+            presets: if include_presets {
+                Some(self.store.get_all_presets())
+            } else {
+                None
+            },
+            layer_presets: if include_presets {
+                Some(self.store.get_all_layer_presets())
+            } else {
+                None
+            },
             urls: ServerUrls {
                 local_base: format!("http://127.0.0.1:{}", port),
                 lan_base: format!("http://{}:{}", lan_ip, port),
@@ -107,6 +121,12 @@ impl BroadcastContext {
     }
 
     pub fn broadcast_snapshot(&self, port: u16) {
+        if let Ok(payload) = serde_json::to_string(&self.build_light_snapshot(port)) {
+            let _ = self.tx.send(payload);
+        }
+    }
+
+    pub fn broadcast_full_snapshot(&self, port: u16) {
         if let Ok(payload) = serde_json::to_string(&self.build_snapshot(port)) {
             let _ = self.tx.send(payload);
         }
@@ -229,7 +249,7 @@ async fn put_state(
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let port = current_port(&state);
     state.broadcast.broadcast_snapshot(port);
-    Ok(Json(state.broadcast.build_snapshot(port)))
+    Ok(Json(state.broadcast.build_light_snapshot(port)))
 }
 
 #[derive(Deserialize)]
@@ -254,7 +274,7 @@ async fn post_ticker_toggle(
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let port = current_port(&state);
     state.broadcast.broadcast_snapshot(port);
-    Ok(Json(state.broadcast.build_snapshot(port)))
+    Ok(Json(state.broadcast.build_light_snapshot(port)))
 }
 
 async fn post_banner_toggle(
@@ -273,7 +293,7 @@ async fn post_banner_toggle(
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let port = current_port(&state);
     state.broadcast.broadcast_snapshot(port);
-    Ok(Json(state.broadcast.build_snapshot(port)))
+    Ok(Json(state.broadcast.build_light_snapshot(port)))
 }
 
 #[derive(Deserialize)]
@@ -325,7 +345,7 @@ async fn post_lt_show(
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let port = current_port(&state);
     state.broadcast.broadcast_snapshot(port);
-    Ok(Json(state.broadcast.build_snapshot(port)))
+    Ok(Json(state.broadcast.build_light_snapshot(port)))
 }
 
 async fn post_lt_hide(State(state): State<Arc<AppState>>) -> ApiResult<Json<ServerSnapshotMessage>> {
@@ -349,7 +369,7 @@ async fn post_lt_hide(State(state): State<Arc<AppState>>) -> ApiResult<Json<Serv
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let port = current_port(&state);
     state.broadcast.broadcast_snapshot(port);
-    Ok(Json(state.broadcast.build_snapshot(port)))
+    Ok(Json(state.broadcast.build_light_snapshot(port)))
 }
 
 #[derive(Deserialize)]
@@ -613,7 +633,7 @@ async fn post_create_preset(
         .set_state(current)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let port = current_port(&state);
-    state.broadcast.broadcast_snapshot(port);
+    state.broadcast.broadcast_full_snapshot(port);
     Ok((
         StatusCode::CREATED,
         Json(state.broadcast.build_snapshot(port)),
@@ -659,7 +679,7 @@ async fn put_custom_preset(
         .save_custom_presets(custom)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let port = current_port(&state);
-    state.broadcast.broadcast_snapshot(port);
+    state.broadcast.broadcast_full_snapshot(port);
     Ok(Json(state.broadcast.build_snapshot(port)))
 }
 
@@ -678,7 +698,7 @@ async fn delete_custom_preset(
         .save_custom_presets(next)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let port = current_port(&state);
-    state.broadcast.broadcast_snapshot(port);
+    state.broadcast.broadcast_full_snapshot(port);
     Ok(Json(state.broadcast.build_snapshot(port)))
 }
 
@@ -836,7 +856,7 @@ async fn post_create_layer_preset(
         .set_state(current)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let port = current_port(&state);
-    state.broadcast.broadcast_snapshot(port);
+    state.broadcast.broadcast_full_snapshot(port);
     Ok((
         StatusCode::CREATED,
         Json(state.broadcast.build_snapshot(port)),
@@ -877,7 +897,7 @@ async fn put_custom_layer_preset(
         .save_custom_layer_presets(custom)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let port = current_port(&state);
-    state.broadcast.broadcast_snapshot(port);
+    state.broadcast.broadcast_full_snapshot(port);
     Ok(Json(state.broadcast.build_snapshot(port)))
 }
 
@@ -899,7 +919,7 @@ async fn delete_custom_layer_preset(
         .save_custom_layer_presets(next)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let port = current_port(&state);
-    state.broadcast.broadcast_snapshot(port);
+    state.broadcast.broadcast_full_snapshot(port);
     Ok(Json(state.broadcast.build_snapshot(port)))
 }
 
@@ -1582,7 +1602,7 @@ mod tests {
             .await
             .unwrap();
         let snap: ServerSnapshotMessage = serde_json::from_slice(&bytes).unwrap();
-        assert!(snap.presets.len() >= 12);
+        assert!(snap.presets.as_deref().unwrap_or(&[]).len() >= 12);
 
         // 2. Per-layer style override via PUT /api/broadcast/state
         let put_resp = app

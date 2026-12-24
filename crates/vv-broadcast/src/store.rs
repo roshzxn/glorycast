@@ -21,7 +21,7 @@ fn write_json_atomic<T: Serialize>(path: &Path, data: &T) -> anyhow::Result<()> 
         crate::presets::now_ms()
     );
     let tmp_path = path.with_file_name(tmp_name);
-    let body = serde_json::to_string_pretty(data)?;
+    let body = serde_json::to_string(data)?;
     fs::write(&tmp_path, body)?;
     fs::rename(&tmp_path, path)?;
     Ok(())

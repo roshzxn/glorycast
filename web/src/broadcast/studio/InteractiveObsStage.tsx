@@ -139,6 +139,9 @@ export function InteractiveObsStage({
     contact: false,
   };
 
+  const boxesRef = useRef<Partial<Record<OverlaySourceId, StageBox>>>({});
+  const measureRafRef = useRef<number | null>(null);
+
   const measureBoxes = useCallback(() => {
     const container = containerRef.current;
     const stageEl = stageRef.current;
@@ -177,9 +180,31 @@ export function InteractiveObsStage({
       };
     }
 
-    setBoxes(nextBoxes);
-    onBoxesMeasured?.(nextBoxes);
+    const prevBoxes = boxesRef.current;
+    let changed = false;
+    for (const id of ids) {
+      const a = prevBoxes[id];
+      const b = nextBoxes[id];
+      if (!a && !b) continue;
+      if (!a || !b || a.x !== b.x || a.y !== b.y || a.w !== b.w || a.h !== b.h) {
+        changed = true;
+        break;
+      }
+    }
+    if (changed) {
+      boxesRef.current = nextBoxes;
+      setBoxes(nextBoxes);
+      onBoxesMeasured?.(nextBoxes);
+    }
   }, [onBoxesMeasured]);
+
+  const scheduleMeasure = useCallback(() => {
+    if (measureRafRef.current !== null) return;
+    measureRafRef.current = requestAnimationFrame(() => {
+      measureRafRef.current = null;
+      measureBoxes();
+    });
+  }, [measureBoxes]);
 
   useEffect(() => {
     measureBoxes();
@@ -196,15 +221,19 @@ export function InteractiveObsStage({
     const stageEl = stageRef.current;
     if (!container || !stageEl) return;
 
-    const ro = new ResizeObserver(measureBoxes);
+    const ro = new ResizeObserver(scheduleMeasure);
     ro.observe(container);
-    const mo = new MutationObserver(measureBoxes);
-    mo.observe(stageEl, { childList: true, subtree: true, attributes: true });
+    const mo = new MutationObserver(scheduleMeasure);
+    mo.observe(stageEl, { childList: true, subtree: true });
     return () => {
       ro.disconnect();
       mo.disconnect();
+      if (measureRafRef.current !== null) {
+        cancelAnimationFrame(measureRafRef.current);
+        measureRafRef.current = null;
+      }
     };
-  }, [measureBoxes]);
+  }, [scheduleMeasure]);
 
   const clientToStage = useCallback((clientX: number, clientY: number) => {
     const stageEl = stageRef.current;

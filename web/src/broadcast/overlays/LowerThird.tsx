@@ -288,14 +288,18 @@ export function LowerThird({
 
     if (seekMs !== null) return;
 
-    const needsTicker =
-      initial.phase === "IN" ||
-      initial.phase === "OUT" ||
-      (config.trigger?.autoHideSec ?? 0) > 0;
-    if (!needsTicker) return;
+    const autoHideSec = config.trigger?.autoHideSec ?? 0;
+    const needsAnim = initial.phase === "IN" || initial.phase === "OUT";
+    if (!needsAnim && !(initial.phase === "DISPLAY" && autoHideSec > 0)) {
+      return;
+    }
 
     let rafId = 0;
-    const step = () => {
+    let holdTimer: number | null = null;
+    let disposed = false;
+
+    const runLoop = () => {
+      if (disposed) return;
       const now = Date.now() + serverOffsetMs;
       const frame = computeLowerThirdFrame(config, now);
       if (!frame.visible) {
@@ -303,16 +307,36 @@ export function LowerThird({
         return;
       }
       applyFrame(frame);
-      if (
-        frame.phase === "IN" ||
-        frame.phase === "OUT" ||
-        (config.trigger?.autoHideSec ?? 0) > 0
-      ) {
-        rafId = requestAnimationFrame(step);
+      if (frame.phase === "IN" || frame.phase === "OUT") {
+        rafId = requestAnimationFrame(runLoop);
+      } else if (frame.phase === "DISPLAY" && autoHideSec > 0 && config.trigger) {
+        const outStartMs = config.trigger.startedAtMs + 1150 + autoHideSec * 1000;
+        const waitMs = Math.max(16, outStartMs - now);
+        holdTimer = window.setTimeout(() => {
+          if (!disposed) {
+            rafId = requestAnimationFrame(runLoop);
+          }
+        }, waitMs);
       }
     };
-    rafId = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(rafId);
+
+    if (needsAnim) {
+      rafId = requestAnimationFrame(runLoop);
+    } else if (initial.phase === "DISPLAY" && autoHideSec > 0 && config.trigger) {
+      const outStartMs = config.trigger.startedAtMs + 1150 + autoHideSec * 1000;
+      const waitMs = Math.max(16, outStartMs - t0);
+      holdTimer = window.setTimeout(() => {
+        if (!disposed) {
+          rafId = requestAnimationFrame(runLoop);
+        }
+      }, waitMs);
+    }
+
+    return () => {
+      disposed = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      if (holdTimer !== null) window.clearTimeout(holdTimer);
+    };
   }, [isVisible, forcePreview, config, seekMs, serverOffsetMs, applyFrame]);
 
   const activeItem =

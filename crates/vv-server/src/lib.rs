@@ -6,7 +6,7 @@ pub mod state;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket};
@@ -41,6 +41,16 @@ type ApiResult<T> = Result<T, (StatusCode, String)>;
 
 fn api_err(code: StatusCode, msg: impl ToString) -> (StatusCode, String) {
     (code, msg.to_string())
+}
+
+static CACHED_LAN_IP: OnceLock<String> = OnceLock::new();
+
+pub(crate) fn cached_lan_ip() -> &'static str {
+    CACHED_LAN_IP.get_or_init(|| {
+        local_ip_address::local_ip()
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|_| "127.0.0.1".to_string())
+    })
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -576,9 +586,7 @@ async fn get_bootstrap(State(state): State<Arc<AppState>>) -> ApiResult<Json<ser
     let backgrounds = collect_backgrounds_list(&state.paths.backgrounds_dir);
     let fonts = collect_fonts_list(&state.paths.fonts_dir);
     let port = state.bound_port.load(std::sync::atomic::Ordering::Relaxed);
-    let ip = local_ip_address::local_ip()
-        .map(|ip| ip.to_string())
-        .unwrap_or_else(|_| "127.0.0.1".to_string());
+    let ip = cached_lan_ip();
 
     Ok(Json(json!({
         "snapshot": snap,
@@ -1490,9 +1498,7 @@ async fn get_remote_info(
     Query(q): Query<RemoteInfoQuery>,
 ) -> ApiResult<Json<RemoteInfoResponse>> {
     let cfg = state.config.read().await.clone();
-    let ip = local_ip_address::local_ip()
-        .map(|ip| ip.to_string())
-        .unwrap_or_else(|_| "127.0.0.1".to_string());
+    let ip = cached_lan_ip().to_string();
     let port = state.bound_port.load(std::sync::atomic::Ordering::Relaxed);
     let remote_url = format!("http://{ip}:{port}/remote");
     let operator_url = format!("http://{ip}:{port}/operator");

@@ -8,12 +8,12 @@ export interface UseStudioSocketResult {
   connected: boolean;
   serverOffsetMs: number;
   refreshSnapshot: () => Promise<void>;
-  setSnapshot: React.Dispatch<React.SetStateAction<ServerSnapshotMessage | null>>;
+  setSnapshot: (next: ServerSnapshotMessage) => void;
 }
 
 export function useStudioSocket(): UseStudioSocketResult {
   const backendUrl = useBackendUrl();
-  const [snapshot, setSnapshot] = useState<ServerSnapshotMessage | null>(null);
+  const [snapshot, setRawSnapshot] = useState<ServerSnapshotMessage | null>(null);
   const [connected, setConnected] = useState(false);
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
   const wsRef = useRef<WebSocket | null>(null);
@@ -21,7 +21,11 @@ export function useStudioSocket(): UseStudioSocketResult {
 
   const applySnapshot = useCallback((msg: ServerSnapshotMessage) => {
     setServerOffsetMs(msg.serverNowMs - Date.now());
-    setSnapshot(msg);
+    setRawSnapshot((prev) => ({
+      ...msg,
+      presets: msg.presets ?? prev?.presets ?? [],
+      layerPresets: msg.layerPresets ?? prev?.layerPresets ?? [],
+    }));
   }, []);
 
   const refreshSnapshot = useCallback(async () => {
@@ -86,5 +90,5 @@ export function useStudioSocket(): UseStudioSocketResult {
     };
   }, [applySnapshot, backendUrl, refreshSnapshot]);
 
-  return { snapshot, connected, serverOffsetMs, refreshSnapshot, setSnapshot };
+  return { snapshot, connected, serverOffsetMs, refreshSnapshot, setSnapshot: applySnapshot };
 }

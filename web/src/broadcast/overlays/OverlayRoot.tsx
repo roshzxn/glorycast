@@ -60,7 +60,7 @@ export function OverlayRoot({ layerMode }: { layerMode: OverlayLayerMode }) {
     if (!snapshot) return null;
     let base = snapshot.state;
     if (query.preset) {
-      const found = snapshot.presets.find((p) => p.id === query.preset);
+      const found = (snapshot.presets ?? []).find((p) => p.id === query.preset);
       if (found) {
         base = applyPresetToState(base, found);
       }

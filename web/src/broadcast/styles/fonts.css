@@ -3,7 +3,7 @@
   src: url("/fonts/Inter-Regular.otf") format("opentype");
   font-weight: 400;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -11,7 +11,7 @@
   src: url("/fonts/Inter-SemiBold.ttf") format("truetype");
   font-weight: 600;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -19,7 +19,7 @@
   src: url("/fonts/Inter-Bold.ttf") format("truetype");
   font-weight: 700;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -27,7 +27,7 @@
   src: url("/fonts/InterDisplay-Regular.otf") format("opentype");
   font-weight: 400;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -35,7 +35,7 @@
   src: url("/fonts/InterDisplay-Medium.otf") format("opentype");
   font-weight: 500;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -43,7 +43,7 @@
   src: url("/fonts/InterDisplay-SemiBold.ttf") format("truetype");
   font-weight: 600;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -51,7 +51,7 @@
   src: url("/fonts/InterDisplay-Bold.ttf") format("truetype");
   font-weight: 700;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -59,7 +59,7 @@
   src: url("/fonts/InterDisplay-ExtraBold.ttf") format("truetype");
   font-weight: 800;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -67,7 +67,7 @@
   src: url("/fonts/MuktaMalar-Regular.ttf") format("truetype");
   font-weight: 400 500;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -75,7 +75,7 @@
   src: url("/fonts/MuktaMalar-Bold.ttf") format("truetype");
   font-weight: 600 900;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -83,7 +83,7 @@
   src: url("/fonts/NotoSansTamil-Regular.ttf") format("truetype");
   font-weight: 400 500;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -91,7 +91,7 @@
   src: url("/fonts/NotoSansTamil-Bold.ttf") format("truetype");
   font-weight: 600 900;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -99,7 +99,7 @@
   src: url("/fonts/NotoSerifTamil-Regular.ttf") format("truetype");
   font-weight: 400 500;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -107,7 +107,7 @@
   src: url("/fonts/NotoSerifTamil-Bold.ttf") format("truetype");
   font-weight: 600 900;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -115,7 +115,7 @@
   src: url("/fonts/Lato-Regular.ttf") format("truetype");
   font-weight: 400 500;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -123,7 +123,7 @@
   src: url("/fonts/Lato-Semibold.ttf") format("truetype");
   font-weight: 600;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -131,7 +131,7 @@
   src: url("/fonts/Lato-Bold.ttf") format("truetype");
   font-weight: 700;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -139,7 +139,7 @@
   src: url("/fonts/Lato-Black.ttf") format("truetype");
   font-weight: 800 900;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -147,7 +147,7 @@
   src: url("/fonts/Pavanam-Regular.ttf") format("truetype");
   font-weight: 400 900;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -155,7 +155,7 @@
   src: url("/fonts/MeeraInimai-Regular.ttf") format("truetype");
   font-weight: 400 900;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -163,5 +163,5 @@
   src: url("/fonts/Lohit-Tamil-Classical.ttf") format("truetype");
   font-weight: 400 900;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }

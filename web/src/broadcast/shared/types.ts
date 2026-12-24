@@ -393,7 +393,7 @@ export interface ServerSnapshotMessage {
   type: "snapshot";
   serverNowMs: number;
   state: StudioState;
-  presets: OverlayPreset[];
+  presets?: OverlayPreset[];
   layerPresets?: LayerPreset[];
   urls: {
     localBase: string;
